@@ -3,15 +3,17 @@
  * in the context it came from.
  *
  * Two chunkers write these tables, and the text has to be put back together
- * differently for each:
+ * differently for each. A chunk's metadata says which one wrote it:
  *
- * - Tiger docs (`chunking_method: "header_based"`): split on H1–H3, then each
- *   section is cut into ~2000-character sub-chunks that OVERLAP by up to 200
- *   characters, and every chunk is prefixed with the breadcrumb of its parent
- *   headings. Metadata carries `Header 1` … `Header 3`.
- * - Postgres and PostGIS (`chunk_markdown_lines`): split on every
- *   heading, the heading line itself is not stored, and large sections are cut
- *   on token boundaries with no overlap. Metadata carries `header_path`.
+ * - The website crawl (`chunking_method: "header_based"`): split on H1–H3,
+ *   then each section is cut into ~2000-character sub-chunks that OVERLAP by
+ *   up to 200 characters, and every chunk is prefixed with the breadcrumb of
+ *   its parent headings. Metadata carries `Header 1` … `Header 3`.
+ * - `chunk_markdown_lines` (Postgres, PostGIS and the docs repos): split on
+ *   every heading, and large sections are cut on token boundaries with no
+ *   overlap. Metadata carries `header_path`. Postgres and PostGIS do not
+ *   store the heading line. The docs repos store the breadcrumb on every
+ *   chunk and the section's own heading on its first chunk.
  *
  * Everything here works on rows already loaded, so it is unit tested without
  * a database; `loadPage` is the only function that queries.
@@ -129,8 +131,9 @@ export const headingLine = ({ level, text }: Heading): string =>
   `${'#'.repeat(Math.min(Math.max(level, 1), 6))} ${text}`;
 
 /**
- * The breadcrumb Tiger ingest prepends to every chunk: every heading but the
- * deepest, one per line, then a blank line (`add_header_breadcrumbs_to_content`).
+ * The breadcrumb an ingest prepends to a chunk: every heading but the deepest,
+ * one per line, then a blank line (`add_header_breadcrumbs_to_content` in the
+ * crawl, `heading_prefixes` for the docs repos).
  */
 export const breadcrumbOf = (headings: Heading[]): string =>
   headings.length > 1
@@ -161,7 +164,7 @@ export const overlapLength = (prev: string, next: string): number => {
 
 /**
  * Joins a section's sub-chunk bodies into one text. Overlapping chunks
- * (Tiger) are joined at the overlap; token-split chunks are concatenated.
+ * (the crawl) are joined at the overlap; token-split chunks are concatenated.
  */
 export const joinSubChunks = (
   bodies: string[],
@@ -209,6 +212,7 @@ export const assemblePage = (
   );
 
   const sections: DocSection[] = [];
+  const crawled = new Set<DocSection>();
   for (const row of sorted) {
     const metadata = parseMetadata(row.metadata);
     let section = sections.at(-1);
@@ -224,6 +228,7 @@ export const assemblePage = (
         overlapTrimmed: false,
       };
       sections.push(section);
+      if (metadata.chunking_method === 'header_based') crawled.add(section);
     }
     section.chunks.push({
       id: row.id,
@@ -236,7 +241,7 @@ export const assemblePage = (
   }
 
   for (const section of sections) {
-    const overlapping = section.chunks.length > 1 && source === 'tiger';
+    const overlapping = section.chunks.length > 1 && crawled.has(section);
     const { text, overlapTrimmed } = joinSubChunks(
       section.chunks.map((c) => c.body),
       overlapping,

@@ -118,8 +118,12 @@ version does not stop the rest.
 
 ### Docs repos
 
-A docs repo source (`tsdbe`) is ingested from a checkout of its repo, at the
-commit or tag in the `ref` input. The repo starts the workflow itself.
+A docs repo source (`tiger`, `tsdbe`) is ingested from a checkout of its repo,
+at the commit or tag in the `ref` input. The repo starts the workflow itself.
+
+`tiger` follows the default branch of `timescale/Tiger-Data-Docs`, which is
+what the docs site shows: the repo starts a run for each merge that changes
+the docs, and the weekly run ingests the default branch as well.
 
 `tsdbe` is ingested for each release: `timescale/enterprise` starts a run with
 the release tag. Its default branch has the docs of unreleased features, and
@@ -135,7 +139,9 @@ ingested per release, the pattern of its release tags.
 | Secret | Repo | Needs |
 | --- | --- | --- |
 | `TSDBE_DOCS_READ_TOKEN` | this one | Read access to the contents of `timescale/enterprise`, which is private. |
-| `PG_AIGUIDE_DISPATCH_TOKEN` | `timescale/enterprise` | Write access to the actions of this repo, to start the workflow. |
+| `PG_AIGUIDE_DISPATCH_TOKEN` | `timescale/enterprise` and `timescale/Tiger-Data-Docs` | Write access to the actions of this repo, to start the workflow. |
+
+`timescale/Tiger-Data-Docs` is public, so its checkout needs no secret.
 
 This repo is public, so the logs of a run are public too. An ingest logs the
 path, the URL and the headings of each page.
@@ -166,12 +172,12 @@ options:
 $ uv run python repo_docs.py --help
 usage: repo_docs.py [-h] --checkout CHECKOUT [--dry-run DIR]
                     [--no-reuse-embeddings] [--allow-page-loss]
-                    {tsdbe}
+                    {tiger,tsdbe}
 
 Ingest the docs of a Markdown or MDX repo into the database.
 
 positional arguments:
-  {tsdbe}               Docs repo to ingest
+  {tiger,tsdbe}         Docs repo to ingest
 
 options:
   -h, --help            show this help message and exit
@@ -194,7 +200,15 @@ uv run python repo_docs.py tsdbe --checkout ~/src/enterprise --dry-run build/tsd
 
 The sources are in `markdown_repo/sources.py`.
 
-### Tiger Documentation
+The Tiger Data docs (`tiger`) come from `timescale/Tiger-Data-Docs`. The REST
+API reference of that site is generated from an OpenAPI file, so it is not in
+the repo's pages and this ingest does not have it.
+
+### Tiger Documentation crawl
+
+`tiger_docs.py` crawls the docs website and writes the same tables as
+`repo_docs.py tiger`. No workflow runs it. A crawl replaces everything the
+repo ingest stored, and the next repo ingest replaces the crawl.
 
 ```text
 uv run python tiger_docs.py --help
