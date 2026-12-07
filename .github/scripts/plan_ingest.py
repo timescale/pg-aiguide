@@ -36,7 +36,12 @@ VERSIONS_BY_SOURCE = {
 REPO_SOURCES = {
     "tiger": {
         "repository": "timescale/Tiger-Data-Docs",
-        "paths": ["src/content/docs", "src/partials", "src/constants.ts"],
+        "paths": [
+            "src/content/docs",
+            "src/partials",
+            "src/constants.ts",
+            "src/lib/glossary-data.ts",
+        ],
     },
     "tsdbe": {
         "repository": "timescale/enterprise",

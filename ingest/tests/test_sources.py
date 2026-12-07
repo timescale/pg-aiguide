@@ -1,10 +1,11 @@
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from ingest.markdown_repo.mdx import MdxOptions, convert
 from ingest.markdown_repo.sources import (
     SOURCES,
     TIGER,
     blume_variables,
+    tiger_data_components,
     tiger_variables,
 )
 
@@ -48,6 +49,7 @@ def test_tiger_pages_use_the_constants_and_components_of_the_site(tmp_path: Path
 
 <SinceRelease version="2.20.0" product="tsdb" />
 <SinceRelease mode="deprecated" />
+<CommunityBadge />
 
 <Prerequisites context="procedure">
 - A {C.CLOUD} service.
@@ -71,11 +73,35 @@ Use `{C.PG}` as written.
         link_base="https://www.tigerdata.com/docs",
     )
     assert convert(text, page, tmp_path, options).markdown == (
-        "Since TimescaleDB 2.20.0.\nDeprecated.\n\n"
+        "Since TimescaleDB 2.20.0.\nDeprecated.\nCommunity.\n\n"
         "**Prerequisites**\n\n- A Tiger Cloud service.\n\n"
         "**Step 1: Connect to PostgreSQL**\n\nUse `{C.PG}` as written.\n\n"
         "- [Hypertables](https://www.tigerdata.com/docs/learn/hypertables): How they work"
     )
+
+
+def test_the_tiger_glossary_is_read_from_its_data_file(tmp_path: Path):
+    data = tmp_path / "src" / "lib" / "glossary-data.ts"
+    data.parent.mkdir(parents=True)
+    data.write_text(
+        """export const glossaryTerms: GlossaryTerm[] = [
+  { term: "ACID", definition: "a set of \\"properties\\".", category: "PostgreSQL" },
+  { term: "Chunk", definition: "a partition of a hypertable.", category: "TimescaleDB" },
+];
+"""
+    )
+    handler = tiger_data_components(tmp_path)["GlossaryContent"]
+    assert handler({}, "") == (
+        '### ACID\n\nPostgreSQL: a set of "properties".\n\n'
+        "### Chunk\n\nTimescaleDB: a partition of a hypertable."
+    )
+
+
+def test_tiger_urls_are_lowercase():
+    document = convert("Text.", Path("/r/a.mdx"), Path("/r"), MdxOptions())
+    assert TIGER.url_of(
+        PurePosixPath("deploy/tiger-cloud-AWS/Setup.mdx"), document
+    ) == ("https://www.tigerdata.com/docs/deploy/tiger-cloud-aws/setup")
 
 
 def test_each_source_has_its_own_tables():

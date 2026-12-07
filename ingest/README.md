@@ -200,9 +200,14 @@ uv run python repo_docs.py tsdbe --checkout ~/src/enterprise --dry-run build/tsd
 
 The sources are in `markdown_repo/sources.py`.
 
-The Tiger Data docs (`tiger`) come from `timescale/Tiger-Data-Docs`. The REST
-API reference of that site is generated from an OpenAPI file, so it is not in
-the repo's pages and this ingest does not have it.
+The Tiger Data docs (`tiger`) come from `timescale/Tiger-Data-Docs`. Two kinds
+of page have content that is not in their MDX file:
+
+- The REST API reference is generated from an OpenAPI file. This ingest does
+  not have it.
+- A page that renders a data file through a component. The glossary is read
+  from its data file (`tiger_data_components`). The cards of the Integrate
+  overview are not: each card links to a page that is ingested.
 
 ### Tiger Documentation crawl
 

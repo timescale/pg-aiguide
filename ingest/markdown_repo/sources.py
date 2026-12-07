@@ -9,7 +9,7 @@ import textwrap
 from collections.abc import Mapping
 from pathlib import Path
 
-from ingest.markdown_repo.mdx import Attrs
+from ingest.markdown_repo.mdx import Attrs, ComponentHandler
 from ingest.markdown_repo.source import RepoDocsSource
 from ingest.markdown_repo.ts_constants import read_string_constants
 
@@ -46,6 +46,12 @@ TSDBE = RepoDocsSource(
 )
 
 _TIGER_CONSTANTS = "src/constants.ts"
+_TIGER_GLOSSARY = "src/lib/glossary-data.ts"
+_GLOSSARY_TERM = re.compile(
+    r"""\{\s*term:\s*"((?:[^"\\]|\\.)*)",\s*definition:\s*"((?:[^"\\]|\\.)*)",
+        \s*category:\s*"((?:[^"\\]|\\.)*)"\s*\}""",
+    re.VERBOSE,
+)
 _RELEASE_MODES = {
     "early_access": "Early access",
     "tech_preview": "Tech preview",
@@ -68,6 +74,17 @@ def tiger_variables(checkout: Path) -> Mapping[str, str]:
     variables = {f"{{C.{name}}}": value for name, value in constants.items()}
     variables.update({f"${{C.{name}}}": value for name, value in constants.items()})
     return variables
+
+
+def tiger_data_components(checkout: Path) -> Mapping[str, ComponentHandler]:
+    """Handlers for the components that render a data file of the repo."""
+    unescape = lambda text: re.sub(r"\\(.)", r"\1", text)  # noqa: E731
+    terms = _GLOSSARY_TERM.findall((checkout / _TIGER_GLOSSARY).read_text("utf-8"))
+    glossary = "\n\n".join(
+        f"### {unescape(term)}\n\n{unescape(category)}: {unescape(definition)}"
+        for term, definition, category in terms
+    )
+    return {"GlossaryContent": lambda _attrs, _inner: glossary}
 
 
 def _since_release(attrs: Attrs, _inner: str) -> str:
@@ -99,15 +116,19 @@ TIGER = RepoDocsSource(
     base_url="https://www.tigerdata.com/docs",
     # A test page for the site's components.
     exclude=("kitchen-sink.mdx",),
+    # The site serves /tiger-cloud-aws for the folder tiger-cloud-AWS.
+    lowercase_routes=True,
     variables=tiger_variables,
     import_aliases={"@partials/": "src/partials/"},
     components={
         "SinceRelease": _since_release,
         "Prerequisites": _prerequisites,
         "RelatedContentCard": _related_card,
+        "CommunityBadge": lambda _attrs, _inner: "Community.",
         # The script of the docs testing tool, which a reader never sees.
         "TestPlan": lambda _attrs, _inner: "",
     },
+    components_from=tiger_data_components,
 )
 
 SOURCES: dict[str, RepoDocsSource] = {source.name: source for source in [TIGER, TSDBE]}

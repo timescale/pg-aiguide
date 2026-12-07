@@ -30,9 +30,12 @@ class RepoDocsSource:
         exclude: Glob patterns, from the content directory, of files to skip.
         strip_order_prefix: Routes drop a leading "01-" from each segment.
         drop_route_groups: Routes drop "(group)" directories.
+        lowercase_routes: Routes are lowercase, whatever the case of the files.
         variables: Builds the variables to replace from the checkout.
         variables_in_code: Replace variables inside code as well.
         components: Component handlers, in addition to the default ones.
+        components_from: Builds handlers that need files of the checkout, such
+            as a component that renders a data file.
         import_aliases: Import prefixes that name a directory of the repo.
     """
 
@@ -45,9 +48,11 @@ class RepoDocsSource:
     exclude: tuple[str, ...] = ()
     strip_order_prefix: bool = False
     drop_route_groups: bool = False
+    lowercase_routes: bool = False
     variables: Callable[[Path], Mapping[str, str]] | None = None
     variables_in_code: bool = False
     components: Mapping[str, ComponentHandler] = field(default_factory=dict)
+    components_from: Callable[[Path], Mapping[str, ComponentHandler]] | None = None
     import_aliases: Mapping[str, str] = field(default_factory=dict)
 
     @property
@@ -66,6 +71,8 @@ class RepoDocsSource:
                 drop_route_groups=self.drop_route_groups,
             )
         )
+        if self.lowercase_routes:
+            route = route.lower()
         base = self.base_url.rstrip("/")
         return f"{base}/{route}" if route else base
 
@@ -73,7 +80,10 @@ class RepoDocsSource:
         return MdxOptions(
             variables=self.variables(checkout) if self.variables else {},
             variables_in_code=self.variables_in_code,
-            components=self.components,
+            components={
+                **self.components,
+                **(self.components_from(checkout) if self.components_from else {}),
+            },
             import_aliases=self.import_aliases,
             link_base=self.base_url.rstrip("/"),
         )
