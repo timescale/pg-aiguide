@@ -66,3 +66,4 @@ jobs:
           uv run python tiger_docs.py --help
           uv run python postgres_docs.py --help
           uv run python postgis_docs.py --help
+          uv run python repo_docs.py --help

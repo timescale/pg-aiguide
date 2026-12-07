@@ -64,7 +64,9 @@ with no site build and no crawl. One pipeline serves every such repo:
 | `source.py` | `RepoDocsSource` describes a repo: its content directory, its site URL, how files map to routes, its variables and its components. `read_pages` reads every page of a checkout. |
 | `importer.py` | `MarkdownRepoImporter` chunks the pages and writes them through `DocumentImporter`. |
 
-To add a repo, describe it with a `RepoDocsSource`. A component that has no
+To add a repo, describe it with a `RepoDocsSource` in `markdown_repo/sources.py`,
+add it to `REPO_SOURCES` in `.github/scripts/plan_ingest.py`, and give the
+server its tables and its source name (`src/util/docSources.ts`). A component that has no
 handler keeps its children and loses its tags, so a new repo converts
 reasonably before it has any handler of its own.
 
@@ -78,11 +80,11 @@ Two guards protect the stored docs:
 - Every page converts before the first write. A page that fails stops the run
   with the stored docs untouched.
 - A run stops when the checkout has less than half of the stored pages.
-  `allow_page_loss` turns this off.
+  `--allow-page-loss` turns this off.
 
 A chunk whose text did not change keeps its stored embedding, so a run after a
 small docs change calls the embedding API only for the chunks that changed.
-Turn this off (`reuse_embeddings=False`) after a change of the embedding model.
+Turn this off (`--no-reuse-embeddings`) after a change of the embedding model.
 
 ## Running the ingest in CI
 
@@ -102,13 +104,35 @@ gh workflow run ingest-docs.yaml -f source=postgis -f versions=3.6
 
 # One environment only.
 gh workflow run ingest-docs.yaml -f source=tiger -f environment=dev
+
+# A docs repo at one commit. Without ref, its default branch.
+gh workflow run ingest-docs.yaml -f source=tsdbe -f ref=<commit>
 ```
 
 Ingests of one source overwrite each other's `_tmp` tables, so the workflow runs
-them one at a time (`max-parallel: 1`), and a `concurrency` group stops two runs
-of the workflow from overlapping. The dev and prod jobs run at the same time,
-because they write different databases. `fail-fast: false` means one bad version
-does not stop the rest.
+them one at a time (`max-parallel: 1`). There is one `concurrency` group per
+`source` input, and the ingest takes a database lock per source, so two runs
+that share a source wait for each other. The dev and prod jobs run at the same
+time, because they write different databases. `fail-fast: false` means one bad
+version does not stop the rest.
+
+### Docs repos
+
+A docs repo source (`tsdbe`) is ingested from a checkout of its repo. The repo
+starts the workflow itself when its docs change on its default branch, with its
+commit as `ref`, so the docs here follow each merge. The weekly run ingests the
+default branch as well.
+
+`.github/scripts/plan_ingest.py` lists each docs repo: its repository, the
+paths to check out, and the secret that can read it.
+
+| Secret | Repo | Needs |
+| --- | --- | --- |
+| `TSDBE_DOCS_READ_TOKEN` | this one | Read access to the contents of `timescale/enterprise`, which is private. |
+| `PG_AIGUIDE_DISPATCH_TOKEN` | `timescale/enterprise` | Write access to the actions of this repo, to start the workflow. |
+
+This repo is public, so the logs of a run are public too. An ingest logs the
+path, the URL and the headings of each page.
 
 The version lists live in `.github/scripts/plan_ingest.py`. Keep them in step
 with the `source` enum in `src/apis/searchDocs.ts`.
@@ -129,6 +153,40 @@ positional arguments:
 options:
   -h, --help  show this help message and exit
 ```
+
+### Docs repos
+
+```text
+$ uv run python repo_docs.py --help
+usage: repo_docs.py [-h] --checkout CHECKOUT [--dry-run DIR]
+                    [--no-reuse-embeddings] [--allow-page-loss]
+                    {tsdbe}
+
+Ingest the docs of a Markdown or MDX repo into the database.
+
+positional arguments:
+  {tsdbe}               Docs repo to ingest
+
+options:
+  -h, --help            show this help message and exit
+  --checkout CHECKOUT   Path of a checkout of the repo
+  --dry-run DIR         Write the converted markdown to DIR. No database, no
+                        embeddings.
+  --no-reuse-embeddings
+                        Embed every chunk again. Use after a change of the
+                        embedding model.
+  --allow-page-loss     Ingest even when the checkout has less than half of
+                        the stored pages
+```
+
+Check a change of the converter or of a source with a dry run, which needs
+only a checkout:
+
+```bash
+uv run python repo_docs.py tsdbe --checkout ~/src/enterprise --dry-run build/tsdbe
+```
+
+The sources are in `markdown_repo/sources.py`.
 
 ### Tiger Documentation
 

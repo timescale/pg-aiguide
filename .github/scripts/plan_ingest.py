@@ -2,7 +2,8 @@
 """Build the job matrix for the ingest workflow.
 
 Prints a JSON list of matrix entries. Each entry runs one ingest command for
-one source, and one version when the source has versions.
+one source, and one version when the source has versions. An entry of a docs
+repo also says what the workflow checks out for it.
 
 Keep the version lists here in step with the `source` enum in
 `src/apis/searchDocs.ts`.
@@ -16,16 +17,44 @@ import sys
 POSTGIS_VERSIONS = ["3.3", "3.4", "3.5", "3.6"]
 POSTGRES_VERSIONS = ["14", "15", "16", "17", "18"]
 
-SOURCE_ORDER = ["tiger", "postgis", "postgres"]
+SOURCE_ORDER = ["tiger", "tsdbe", "postgis", "postgres"]
 VERSIONS_BY_SOURCE = {
     "tiger": [],
+    "tsdbe": [],
     "postgis": POSTGIS_VERSIONS,
     "postgres": POSTGRES_VERSIONS,
 }
 
 
+# Sources that `ingest/repo_docs.py` reads from a checkout of a docs repo.
+# `paths` is the sparse checkout: the content, and each file the source's
+# variables come from. `token_secret` names the secret that can read a private
+# repo. Keep this in step with `ingest/markdown_repo/sources.py`.
+REPO_SOURCES = {
+    "tsdbe": {
+        "repository": "timescale/enterprise",
+        "paths": ["docs/live/content", "docs/live/blume.config.ts"],
+        "token_secret": "TSDBE_DOCS_READ_TOKEN",
+    },
+}
+
+# Where the workflow checks a docs repo out, from the repo root.
+REPO_CHECKOUT_DIR = "source-docs"
+
+
 def build_entry(source: str, version: str) -> dict:
     """Build one matrix entry for a source and version."""
+    if source in REPO_SOURCES:
+        repo = REPO_SOURCES[source]
+        return {
+            "source": source,
+            "label": source,
+            # The command runs in ingest/.
+            "command": f"repo_docs.py {source} --checkout ../{REPO_CHECKOUT_DIR}",
+            "repository": repo["repository"],
+            "sparse_checkout": "\n".join(repo["paths"]),
+            "token_secret": repo.get("token_secret", ""),
+        }
     if source == "tiger":
         return {"source": source, "label": "tiger", "command": "tiger_docs.py"}
     if source == "postgis":
@@ -45,7 +74,7 @@ def resolve_versions(source: str, requested: list[str]) -> list[str]:
     """Return the versions to ingest for one source, and reject unknown ones."""
     supported = VERSIONS_BY_SOURCE[source]
     if not supported:
-        # Tiger has no versions. Asking for one is a mistake worth reporting.
+        # The source has no versions. Asking for one is a mistake worth reporting.
         if requested:
             raise ValueError(f"source '{source}' does not take versions: {requested}")
         return [""]

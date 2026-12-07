@@ -39,7 +39,7 @@ const inputSchema = {
     .string()
     .nullable()
     .describe(
-      'A docs URL (tigerdata.com/docs, postgresql.org/docs, postgis.net/docs), e.g. a link found in docs text. With a #fragment it returns that section, otherwise the page. Give this or id.',
+      'A docs URL (tigerdata.com/docs, enterprise.tigerdata.com/docs, postgresql.org/docs, postgis.net/docs), e.g. a link found in docs text. With a #fragment it returns that section, otherwise the page. Give this or id.',
     ),
   part: z
     .number()

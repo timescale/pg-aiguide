@@ -61,7 +61,9 @@ describe('parseSearchSource', () => {
 describe('sourceOfUrl', () => {
   test('maps hosts to sources', () => {
     expect(sourceOfUrl('https://www.tigerdata.com/docs/a#b')).toBe('tiger');
-    expect(sourceOfUrl('https://enterprise.tigerdata.com/docs/a')).toBeNull();
+    expect(sourceOfUrl('https://enterprise.tigerdata.com/docs/a')).toBe(
+      'tsdbe',
+    );
     expect(sourceOfUrl('https://www.postgresql.org/docs/17/a.html')).toBe(
       'postgres',
     );

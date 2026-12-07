@@ -35,6 +35,7 @@ const inputSchema = {
   source: z
     .enum([
       'tiger',
+      'tsdbe',
       'postgres_14',
       'postgres_15',
       'postgres_16',
@@ -46,7 +47,7 @@ const inputSchema = {
       'postgis_3.6',
     ])
     .describe(
-      'The documentation source to search. "tiger" for Tiger Cloud and TimescaleDB, "postgres" for PostgreSQL, "postgis" for PostGIS spatial extension. Specific versions provided with _X.X suffixes.',
+      'The documentation source to search. "tiger" for Tiger Cloud and TimescaleDB, "tsdbe" for TimescaleDB Enterprise (the self-hosted console that deploys and manages PostgreSQL and TimescaleDB on your own servers), "postgres" for PostgreSQL, "postgis" for PostGIS spatial extension. Specific versions provided with _X.X suffixes.',
     ),
   query: z
     .string()
@@ -230,7 +231,7 @@ export const searchDocsFactory: ApiFactory<
   route: '/search-docs',
   config: {
     title: 'Search Documentation',
-    description: `Search documentation with hybrid semantic (vector) and keyword (BM25) search. Use semanticWeight to choose keyword-only (0), semantic-only (1), or a blend; mid values fuse rankings with RRF. Supports Tiger Cloud (TimescaleDB), PostgreSQL, and PostGIS.
+    description: `Search documentation with hybrid semantic (vector) and keyword (BM25) search. Use semanticWeight to choose keyword-only (0), semantic-only (1), or a blend; mid values fuse rankings with RRF. Supports Tiger Cloud (TimescaleDB), TimescaleDB Enterprise, PostgreSQL, and PostGIS.
 
 A hit is one chunk of a page, often part of a larger section: a table row without its header, one step of a procedure. Before answering from a hit, read it in context: get_context with the hit's chunk_id returns the whole section it is in, and from there its parent section, the page and the page's outline. For exact figures (limits, prices, plan features) prefer keyword-heavy searches (semanticWeight 0–0.3) that use the words the docs would use.`,
     inputSchema,
