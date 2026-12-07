@@ -6,8 +6,8 @@
 - Watch mode: `./bun run watch http` - Watches for changes and rebuilds automatically
 - Run server: `./bun run start stdio` - Starts the MCP server using stdio transport
 - Checks: `./check` - All-in-one command to lint and test. Run before every commit.
-  Covers TypeScript (biome, tsc, tests) and Python (`ruff format` + `ruff check`
-  in `ingest/`). Python checks are skipped with a warning if `uv` is missing.
+  Covers TypeScript (biome, tsc, tests) and Python (`ruff format`, `ruff check`
+  and `pytest` in `ingest/`). Python checks are skipped with a warning if `uv` is missing.
 
 ## Code Style Guidelines
 

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 @dataclass
 class Page:
     id: int
-    version: int
+    version: int | str
     url: str
     domain: str
     filename: str
@@ -30,3 +30,5 @@ class PageSource:
     initial_header_path: list[str] = field(default_factory=list)
     refentry: bool = False
     header_transform: Callable[[str], str] | None = None
+    with_headings: bool = False
+    heading_clean: Callable[[str], str] | None = None

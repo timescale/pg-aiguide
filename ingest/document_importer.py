@@ -64,12 +64,7 @@ class DocumentImporter(ABC):
 
     def insert_chunk(self, conn: psycopg.Connection, page: Page, chunk: Chunk) -> None:
         print(f"header: {chunk.header}")
-        url = page.url
-        if len(chunk.header_path) > 1:
-            match = re.search(r"\((#\S+)\)", chunk.header_path[-1])
-            if match:
-                url += match.group(1).lower()
-
+        url = self.chunk_url(page, chunk)
         embedding = self.embed(chunk.content)
         conn.execute(
             f"""
@@ -93,6 +88,15 @@ class DocumentImporter(ABC):
                 embedding,
             ],
         )
+
+    def chunk_url(self, page: Page, chunk: Chunk) -> str:
+        """Link to the section a chunk is in: the page, plus a heading anchor."""
+        url = page.url
+        if len(chunk.header_path) > 1:
+            match = re.search(r"\((#\S+)\)", chunk.header_path[-1])
+            if match:
+                url += match.group(1).lower()
+        return url
 
     def update_page_stats(self, conn: psycopg.Connection, page: Page) -> None:
         conn.execute(
@@ -257,6 +261,8 @@ class DocumentImporter(ABC):
                 initial_header_path=source.initial_header_path,
                 refentry=source.refentry,
                 header_transform=source.header_transform,
+                with_headings=source.with_headings,
+                heading_clean=source.heading_clean,
             )
             self.insert_page(conn, source.page)
             for chunk in chunks:

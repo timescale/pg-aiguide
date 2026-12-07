@@ -1,0 +1,224 @@
+from pathlib import Path, PurePosixPath
+
+import pytest
+from ingest.markdown_repo.mdx import (
+    MdxOptions,
+    annotate_headings,
+    clean_heading,
+    convert,
+    github_slug,
+    route_of,
+    split_frontmatter,
+)
+
+ROOT = Path("/repo")
+PAGE = ROOT / "page.mdx"
+
+
+def markdown(text: str, **options) -> str:
+    return convert(text, PAGE, ROOT, MdxOptions(**options)).markdown
+
+
+def test_frontmatter_is_parsed_and_removed():
+    frontmatter, body = split_frontmatter("---\ntitle: A\ndraft: true\n---\nBody\n")
+    assert frontmatter == {"title": "A", "draft": True}
+    assert body == "Body\n"
+
+
+def test_text_without_frontmatter_is_unchanged():
+    assert split_frontmatter("Body\n---\n") == ({}, "Body\n---\n")
+
+
+def test_imports_exports_and_comments_are_removed():
+    text = """import A from "./a.astro";
+import {
+  B,
+  C,
+} from "lib";
+export const meta = {
+  a: 1,
+};
+
+{/* hidden */}
+<!-- also hidden -->
+Text that says import is a word, and export too.
+import data into the table with COPY.
+"""
+    assert markdown(text) == (
+        "Text that says import is a word, and export too.\n"
+        "import data into the table with COPY."
+    )
+
+
+def test_code_is_left_alone():
+    text = """Use `<Tabs>` and `{C.PG}`.
+
+```mdx
+import X from "x";
+<Callout variant="note">{C.PG}</Callout>
+```
+"""
+    assert markdown(text, variables={"{C.PG}": "PostgreSQL"}) == text.strip()
+
+
+def test_variables_are_replaced_in_text_and_optionally_in_code():
+    text = "Get {{base}}/a.\n\n```\ncurl {{base}}/a\n```"
+    variables = {"{{base}}": "https://x"}
+    assert markdown(text, variables=variables) == (
+        "Get https://x/a.\n\n```\ncurl {{base}}/a\n```"
+    )
+    assert markdown(text, variables=variables, variables_in_code=True) == (
+        "Get https://x/a.\n\n```\ncurl https://x/a\n```"
+    )
+
+
+def test_the_longest_variable_wins():
+    variables = {"{C.PG}": "PostgreSQL", "{C.PG_CONNECTOR}": "connector"}
+    assert markdown("{C.PG_CONNECTOR} for {C.PG}", variables=variables) == (
+        "connector for PostgreSQL"
+    )
+
+
+def test_steps_are_numbered_and_code_is_dedented():
+    text = """<Steps>
+  <Step title="Download">
+    Fetch it:
+
+    ```bash
+    curl x |
+      sh
+    ```
+  </Step>
+  <Step title="Run">
+    Run it.
+  </Step>
+</Steps>
+"""
+    assert markdown(text) == (
+        "**Step 1: Download**\n\nFetch it:\n\n```bash\ncurl x |\n  sh\n```\n\n"
+        "**Step 2: Run**\n\nRun it."
+    )
+
+
+def test_tabs_keep_their_labels():
+    text = """<Tabs>
+<TabItem label="Debian">
+Use `apt`.
+</TabItem>
+<Tab title="RHEL">
+Use `dnf`.
+</Tab>
+</Tabs>"""
+    assert markdown(text) == "**Debian**\n\nUse `apt`.\n\n**RHEL**\n\nUse `dnf`."
+
+
+def test_callouts_and_directives_become_labels():
+    assert markdown('<Callout variant="warning">Careful.</Callout>') == (
+        "**Warning:** Careful."
+    )
+    assert markdown(":::note\nRead this.\n:::") == "**Note:** Read this."
+    assert markdown(":::tip[Faster]\nUse COPY.\n:::") == "**Tip: Faster**\n\nUse COPY."
+
+
+def test_cards_become_links():
+    text = '<Card title="Install" href="/install" icon="x">\n  Install it.\n</Card>'
+    assert markdown(text, link_base="https://x/docs") == (
+        "- [Install](https://x/docs/install): Install it."
+    )
+
+
+def test_unknown_components_keep_their_children():
+    text = "<Fancy level={2}>\n  Kept text.\n</Fancy>\n\n<Widget />\nAfter."
+    assert markdown(text) == "Kept text.\n\nAfter."
+
+
+def test_custom_handlers_replace_the_default():
+    handlers = {"Since": lambda attrs, _inner: f"Since {attrs['version']}."}
+    assert markdown('<Since version="2.1" />', components=handlers) == "Since 2.1."
+
+
+def test_placeholders_in_prose_are_not_components():
+    text = "Connect to <HOST> as <Password> on <YOUR_PORT>."
+    assert markdown(text) == text
+
+
+def test_attribute_values_can_hold_braces_and_angle_brackets():
+    text = "<Panel title={'A > B'} data={{ a: [1, 2] }}>\nInside.\n</Panel>"
+    assert markdown(text) == "**A > B**\n\nInside."
+    assert markdown("<Panel title={2 > 1}>\nInside.\n</Panel>") == (
+        "**{2 > 1}**\n\nInside."
+    )
+
+
+def test_variables_in_attributes_are_replaced():
+    variables = {"{C.PG}": "PostgreSQL", "${C.PG}": "PostgreSQL"}
+    text = """<Steps>
+<Step title={`Connect to ${C.PG}`}>
+Run `psql`.
+</Step>
+<Step title={C.PG}>
+Done.
+</Step>
+<Step title={`In ${C.PG}, click \\`Save\\``}>
+Use `x`.
+</Step>
+</Steps>"""
+    assert markdown(text, variables=variables) == (
+        "**Step 1: Connect to PostgreSQL**\n\nRun `psql`.\n\n"
+        "**Step 2: PostgreSQL**\n\nDone.\n\n"
+        "**Step 3: In PostgreSQL, click `Save`**\n\nUse `x`."
+    )
+
+
+def test_html_headings_become_markdown_headings():
+    text = '<Entry date="2026-01-01">\n  <h2 id="x" slot="heading">New thing</h2>\n\n  Text.\n</Entry>'
+    assert markdown(text) == "## New thing (#new-thing)\n\nText."
+
+
+def test_root_links_get_the_site_base():
+    text = "[a](/x#y) [b](https://e.com/z) [c](#here) [d](//cdn/x)"
+    assert markdown(text, link_base="https://s/docs") == (
+        "[a](https://s/docs/x#y) [b](https://e.com/z) [c](#here) [d](//cdn/x)"
+    )
+
+
+def test_headings_get_anchors_and_repeats_get_a_suffix():
+    text = "## Set up `psql`\n\n## Returns\n\n```\n## not a heading\n```\n\n## Returns"
+    assert annotate_headings(text).split("\n") == [
+        "## Set up `psql` (#set-up-psql)",
+        "",
+        "## Returns (#returns)",
+        "",
+        "```",
+        "## not a heading",
+        "```",
+        "",
+        "## Returns (#returns-1)",
+    ]
+
+
+def test_heading_helpers():
+    assert github_slug("What's new in v2.0?") == "whats-new-in-v20"
+    assert clean_heading("[Install](/install) guide (#install-guide)") == (
+        "Install guide"
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "route"),
+    [
+        ("(01-start)/index.mdx", ""),
+        ("(01-start)/01-install.mdx", "install"),
+        ("04-services/(a)/02-connect.md", "services/connect"),
+        ("changelog/2026.12.0-beta.mdx", "changelog/2026.12.0-beta"),
+    ],
+)
+def test_routes(path: str, route: str):
+    assert (
+        route_of(PurePosixPath(path), strip_order_prefix=True, drop_route_groups=True)
+        == route
+    )
+
+
+def test_routes_keep_prefixes_and_groups_by_default():
+    assert route_of(PurePosixPath("(a)/01-b/index.mdx")) == "(a)/01-b"

@@ -1,0 +1,705 @@
+"""Convert a Markdown or MDX page into plain markdown for chunking.
+
+Docs repos write MDX: markdown with ESM imports, JSX components, shared
+partials and build-time variables. A site build resolves all of that. This
+module does the same job without the site's toolchain, so one ingest pipeline
+serves every docs repo whatever framework renders it.
+
+The conversion keeps the text a reader sees and drops the rest:
+
+- frontmatter is parsed and removed
+- `import` / `export` statements and comments are removed
+- partials are inlined (`<include>path</include>`, or an imported `.mdx` used
+  as `<Name />`)
+- components become markdown through a handler per component name; a
+  component without a handler keeps its children and loses its tags
+- variables are replaced (`{C.PG}`, `{{install-base}}`, …), also in the
+  attributes of a component
+- an HTML heading (`<h2 id="x">`) becomes a markdown heading
+- `:::note` directives become a bold label
+
+Fenced code blocks and inline code are set aside first and put back last, so
+nothing above changes code.
+"""
+
+import re
+import textwrap
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+import yaml
+
+# Attribute values are strings, or True for a bare attribute.
+Attrs = dict[str, str | bool]
+ComponentHandler = Callable[[Attrs, str], str]
+
+_MAX_INCLUDE_DEPTH = 8
+
+# Private-use characters, which no docs page contains, delimit placeholders.
+_MASK_OPEN = ""
+_MASK_CLOSE = ""
+_STEP_MARK = ""
+
+_FRONTMATTER = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.DOTALL)
+_FENCE_OPEN = re.compile(r"^([ \t]*)(`{3,}|~{3,})")
+_ATTR_TEMPLATE = re.compile(r"=\{`((?:[^`\\]|\\.)*)`\}")
+_INLINE_CODE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+_MASK = re.compile(rf"{_MASK_OPEN}(\d+){_MASK_CLOSE}")
+_MASK_ON_OWN_LINE = re.compile(
+    rf"^([ \t]*){_MASK_OPEN}(\d+){_MASK_CLOSE}[ \t]*$", re.MULTILINE
+)
+
+_MDX_COMMENT = re.compile(r"\{\s*/\*.*?\*/\s*\}", re.DOTALL)
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+
+# `import X from "y"`, `import { a } from "y"` or `import "y"`. Prose that
+# happens to start a line with the word "import" has no quoted module.
+_IMPORT_ONE_LINE = re.compile(r"""^import\s+(?:.+?\s+from\s+)?["'][^"']+["'];?\s*$""")
+_IMPORT_START = re.compile(r"^import\s+[\w{*]")
+_IMPORT_END = re.compile(r"""from\s+["'][^"']+["'];?\s*$""")
+_DEFAULT_IMPORT = re.compile(
+    r"""^import\s+([A-Za-z_$][\w$]*)\s+from\s+["']([^"']+)["']"""
+)
+_EXPORT_START = re.compile(r"^export\s+(?:default|const|let|var|function|async)\b")
+
+_INCLUDE = re.compile(r"<include>\s*([^<\s]+)\s*</include>")
+_DIRECTIVE_OPEN = re.compile(
+    r"^([ \t]*):::+\s*([A-Za-z]+)(?:\[([^\]]*)\]|[ \t]+(\S.*?))?[ \t]*$"
+)
+_DIRECTIVE_CLOSE = re.compile(r"^[ \t]*:::+[ \t]*$")
+
+# A component name starts with an uppercase letter and has a lowercase one.
+# All-caps names such as <HOST> are placeholders in prose, not components.
+_TAG_START = re.compile(r"<(/?)([A-Z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)*)(?=[\s/>])")
+_ATTR_NAME = re.compile(r"[A-Za-z_:][\w:.-]*")
+
+_HEADING = re.compile(r"^(#{1,6}) (.+?)\s*$")
+_HTML_HEADING = re.compile(
+    r"^[ \t]*<h([1-6])(?:\s[^>]*)?>(.*?)</h\1>[ \t]*$", re.MULTILINE | re.DOTALL
+)
+_MARKDOWN_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_ROOT_LINK = re.compile(r"(\]\()(/(?!/)[^)\s]*)")
+_BLANK_RUN = re.compile(r"\n{3,}")
+
+
+@dataclass(frozen=True)
+class MdxOptions:
+    """How one docs repo writes its pages.
+
+    Attributes:
+        variables: Literal text to replace, such as "{C.PG}" or
+            "{{install-base}}", and its replacement.
+        variables_in_code: Replace variables inside code as well. True when
+            the site's own preprocessor does so.
+        components: Handlers by component name. They extend, and can replace,
+            `DEFAULT_COMPONENTS`.
+        import_aliases: Import prefixes that name a directory of the repo,
+            such as {"@partials/": "src/partials/"}.
+        link_base: Prepended to links that start with "/", which a site
+            resolves against its own base.
+    """
+
+    variables: Mapping[str, str] = field(default_factory=dict)
+    variables_in_code: bool = False
+    components: Mapping[str, ComponentHandler] = field(default_factory=dict)
+    import_aliases: Mapping[str, str] = field(default_factory=dict)
+    link_base: str = ""
+
+
+@dataclass
+class Document:
+    """A converted page: its frontmatter and its markdown lines."""
+
+    frontmatter: dict
+    markdown: str
+
+    @property
+    def title(self) -> str:
+        return str(self.frontmatter.get("title") or "").strip()
+
+    @property
+    def description(self) -> str:
+        return str(self.frontmatter.get("description") or "").strip()
+
+
+# --------------------------------------------------------------------------- #
+# Frontmatter                                                                   #
+# --------------------------------------------------------------------------- #
+
+
+def split_frontmatter(text: str) -> tuple[dict, str]:
+    """Return the parsed YAML frontmatter and the text after it."""
+    match = _FRONTMATTER.match(text)
+    if not match:
+        return {}, text
+    try:
+        data = yaml.safe_load(match.group(1))
+    except yaml.YAMLError:
+        data = None
+    return (data if isinstance(data, dict) else {}), text[match.end() :]
+
+
+# --------------------------------------------------------------------------- #
+# Code masking                                                                  #
+# --------------------------------------------------------------------------- #
+
+
+class _CodeMask:
+    """Swaps code for placeholders, so text rules never see code."""
+
+    def __init__(self) -> None:
+        # Each item is the held text, and whether it is code.
+        self._stored: list[tuple[str, bool]] = []
+
+    def _hold(self, text: str, is_code: bool = True) -> str:
+        self._stored.append((text, is_code))
+        return f"{_MASK_OPEN}{len(self._stored) - 1}{_MASK_CLOSE}"
+
+    def _hold_template(self, match: re.Match[str]) -> str:
+        # title={`a \`b\` ${c}`} is text with backticks in it, not code. It
+        # is held so its backticks do not pair up with others on the line.
+        text = re.sub(r"\\(.)", r"\1", match.group(1))
+        return f"={{{self._hold(text, is_code=False)}}}"
+
+    def mask(self, text: str) -> str:
+        out: list[str] = []
+        block: list[str] = []
+        fence = ""
+        indent = ""
+
+        def strip_indent(line: str) -> str:
+            return line[len(indent) :] if line.startswith(indent) else line.lstrip()
+
+        for line in text.split("\n"):
+            if fence:
+                block.append(strip_indent(line))
+                stripped = line.strip()
+                if stripped.startswith(fence) and not stripped.strip(fence[0]):
+                    out.append(indent + self._hold("\n".join(block)))
+                    block, fence = [], ""
+                continue
+            opened = _FENCE_OPEN.match(line)
+            if opened:
+                indent, fence = opened.group(1), opened.group(2)
+                block = [strip_indent(line)]
+                continue
+            line = _ATTR_TEMPLATE.sub(self._hold_template, line)
+            out.append(_INLINE_CODE.sub(lambda m: self._hold(m.group(0)), line))
+        if fence:
+            # An unclosed fence runs to the end of the page.
+            out.append(indent + self._hold("\n".join(block)))
+        return "\n".join(out)
+
+    def unmask(
+        self,
+        text: str,
+        code_transform: Callable[[str], str],
+        text_transform: Callable[[str], str],
+    ) -> str:
+        """Put held text back. A block takes the indent its placeholder has."""
+
+        def restore(index: str) -> str:
+            held, is_code = self._stored[int(index)]
+            return code_transform(held) if is_code else text_transform(held)
+
+        text = _MASK_ON_OWN_LINE.sub(
+            lambda m: textwrap.indent(restore(m.group(2)), m.group(1)), text
+        )
+        return _MASK.sub(lambda m: restore(m.group(1)), text)
+
+
+# --------------------------------------------------------------------------- #
+# Imports, exports and partials                                                 #
+# --------------------------------------------------------------------------- #
+
+
+def _strip_esm(text: str) -> tuple[str, dict[str, str]]:
+    """Remove import and export statements.
+
+    Returns the text and the default imports found, as {name: module}.
+    """
+    imports: dict[str, str] = {}
+    out: list[str] = []
+    lines = iter(text.split("\n"))
+    for line in lines:
+        if _IMPORT_ONE_LINE.match(line):
+            default = _DEFAULT_IMPORT.match(line)
+            if default:
+                imports[default.group(1)] = default.group(2)
+            continue
+        if _IMPORT_START.match(line) and "{" in line and "}" not in line:
+            # A named import spread over several lines.
+            for rest in lines:
+                if _IMPORT_END.search(rest):
+                    break
+            continue
+        if _EXPORT_START.match(line):
+            # An export runs to the next blank line.
+            for rest in lines:
+                if not rest.strip():
+                    break
+            continue
+        out.append(line)
+    return "\n".join(out), imports
+
+
+def _resolve_module(
+    module: str, page: Path, root: Path, options: MdxOptions
+) -> Path | None:
+    """Return the file an import or include names, if it is inside the repo."""
+    if not module.endswith((".md", ".mdx")):
+        return None
+    target = None
+    for prefix, directory in options.import_aliases.items():
+        if module.startswith(prefix):
+            target = root / directory / module[len(prefix) :]
+            break
+    if target is None:
+        target = root / module[1:] if module.startswith("/") else page.parent / module
+    target = target.resolve()
+    if not target.is_file() or not target.is_relative_to(root.resolve()):
+        return None
+    return target
+
+
+def _inline_partials(
+    text: str,
+    page: Path,
+    root: Path,
+    options: MdxOptions,
+    mask: _CodeMask,
+    depth: int = 0,
+) -> str:
+    """Strip ESM from masked `text` and inline every partial it uses.
+
+    A partial's code goes into the same mask as the page's.
+    """
+    text, imports = _strip_esm(text)
+
+    def load(module: str) -> str | None:
+        if depth >= _MAX_INCLUDE_DEPTH:
+            return None
+        target = _resolve_module(module, page, root, options)
+        if target is None:
+            return None
+        _, body = split_frontmatter(target.read_text(encoding="utf-8"))
+        body = mask.mask(body)
+        return _inline_partials(body, target, root, options, mask, depth + 1).strip(
+            "\n"
+        )
+
+    def indented(match: re.Match[str], content: str) -> str:
+        # Keep the partial at the indent of the tag it replaces.
+        line_start = match.string.rfind("\n", 0, match.start()) + 1
+        lead = match.string[line_start : match.start()]
+        if lead.strip():
+            return content
+        return textwrap.indent(content, lead).lstrip(" \t")
+
+    def include(match: re.Match[str]) -> str:
+        content = load(match.group(1))
+        return "" if content is None else indented(match, content)
+
+    text = _INCLUDE.sub(include, text)
+
+    for name, module in imports.items():
+        content = load(module)
+        if content is None:
+            continue
+        tag = re.compile(rf"<{re.escape(name)}(?:\s[^<>]*?)?/>")
+        text = tag.sub(lambda m, c=content: indented(m, c), text)
+    return text
+
+
+# --------------------------------------------------------------------------- #
+# Components                                                                    #
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class _Tag:
+    start: int
+    end: int
+    name: str
+    kind: str  # "open", "close" or "self"
+    attrs: Attrs
+
+
+def _read_tag(text: str, match: re.Match[str]) -> _Tag | None:
+    """Parse the tag that starts at `match`, or None when it is not a tag."""
+    closing, name = match.group(1) == "/", match.group(2)
+    if not any(c.islower() for c in name):
+        return None
+    pos = match.end()
+    attrs: Attrs = {}
+    while pos < len(text):
+        char = text[pos]
+        if char.isspace():
+            pos += 1
+            continue
+        if char == ">":
+            kind = "close" if closing else "open"
+            return _Tag(match.start(), pos + 1, name, kind, attrs)
+        if text.startswith("/>", pos):
+            return _Tag(match.start(), pos + 2, name, "self", attrs)
+        attr = _ATTR_NAME.match(text, pos)
+        if attr is None or closing:
+            return None
+        pos = attr.end()
+        if pos < len(text) and text[pos] == "=":
+            value, pos = _read_attr_value(text, pos + 1)
+            if value is None:
+                return None
+            attrs[attr.group(0)] = value
+        else:
+            attrs[attr.group(0)] = True
+    return None
+
+
+def _read_attr_value(text: str, pos: int) -> tuple[str | None, int]:
+    if pos >= len(text):
+        return None, pos
+    quote = text[pos]
+    if quote in "\"'":
+        end = text.find(quote, pos + 1)
+        return (None, pos) if end < 0 else (text[pos + 1 : end], end + 1)
+    if quote != "{":
+        return None, pos
+    depth = 0
+    string = ""
+    for i in range(pos, len(text)):
+        char = text[i]
+        if string:
+            if char == string and text[i - 1] != "\\":
+                string = ""
+        elif char in "\"'`":
+            string = char
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                inner = text[pos + 1 : i].strip()
+                if len(inner) >= 2 and inner[0] == inner[-1] and inner[0] in "\"'`":
+                    return inner[1:-1], i + 1
+                if _MASK.fullmatch(inner):
+                    return inner, i + 1
+                # An expression keeps its braces, so a variable in it, such
+                # as {C.PG}, is replaced with the rest of the text.
+                return f"{{{inner}}}", i + 1
+    return None, pos
+
+
+def _dedent(text: str) -> str:
+    return textwrap.dedent(text).strip("\n")
+
+
+def _label(text: str, inner: str) -> str:
+    """A bold label on its own line, then the content."""
+    inner = _dedent(inner)
+    if not text:
+        return inner
+    if not inner:
+        return f"**{text}**"
+    return f"**{text}**\n\n{inner}"
+
+
+def _titled(*keys: str) -> ComponentHandler:
+    def handler(attrs: Attrs, inner: str) -> str:
+        title = next((attrs[k] for k in keys if isinstance(attrs.get(k), str)), "")
+        return _label(str(title), inner)
+
+    return handler
+
+
+def _children(_attrs: Attrs, inner: str) -> str:
+    return _dedent(inner)
+
+
+def _nothing(_attrs: Attrs, _inner: str) -> str:
+    return ""
+
+
+def _steps(_attrs: Attrs, inner: str) -> str:
+    count = 0
+
+    def number(_match: re.Match[str]) -> str:
+        nonlocal count
+        count += 1
+        return f"Step {count}"
+
+    return re.sub(_STEP_MARK, number, _dedent(inner))
+
+
+def _step(attrs: Attrs, inner: str) -> str:
+    title = attrs.get("title") or attrs.get("label")
+    heading = f"{_STEP_MARK}: {title}" if isinstance(title, str) else _STEP_MARK
+    return _label(heading, inner)
+
+
+def _callout(attrs: Attrs, inner: str) -> str:
+    kind = attrs.get("variant") or attrs.get("type") or "note"
+    title = attrs.get("title")
+    return _admonition(str(kind), title if isinstance(title, str) else "", inner)
+
+
+def _admonition(kind: str, title: str, inner: str) -> str:
+    label = kind.strip().capitalize() or "Note"
+    inner = _dedent(inner)
+    if title:
+        return f"**{label}: {title}**\n\n{inner}"
+    if "\n\n" in inner or inner.startswith(("-", "*", "|", _MASK_OPEN)):
+        return f"**{label}**\n\n{inner}"
+    return f"**{label}:** {inner}"
+
+
+def _card(attrs: Attrs, inner: str) -> str:
+    title = attrs.get("title")
+    href = attrs.get("href")
+    body = " ".join(_dedent(inner).split())
+    if isinstance(title, str) and isinstance(href, str):
+        head = f"[{title}]({href})"
+    else:
+        head = str(title) if isinstance(title, str) else ""
+    if head and body:
+        return f"- {head}: {body}"
+    return f"- {head or body}" if head or body else ""
+
+
+DEFAULT_COMPONENTS: dict[str, ComponentHandler] = {
+    # Procedures
+    "Steps": _steps,
+    "Step": _step,
+    "NumberedList": _steps,
+    "NumberedItem": _step,
+    # Tabs and disclosures
+    "Tabs": _children,
+    "Tab": _titled("title", "label"),
+    "TabItem": _titled("label", "title"),
+    "Accordion": _titled("title", "label"),
+    "AccordionItem": _titled("title", "label"),
+    "Expandable": _titled("title", "label"),
+    "Panel": _titled("title", "label"),
+    # Callouts and cards
+    "Callout": _callout,
+    "Aside": _callout,
+    "CardGroup": _children,
+    "Card": _card,
+    "LinkCard": _card,
+    # Images and decoration carry no text
+    "Screenshot": _nothing,
+    "Image": _nothing,
+    "ThemeImage": _nothing,
+    "Icon": _nothing,
+}
+
+
+def _render_components(text: str, handlers: Mapping[str, ComponentHandler]) -> str:
+    """Replace every component with markdown, innermost first."""
+    tags: list[_Tag] = []
+    pos = 0
+    while True:
+        match = _TAG_START.search(text, pos)
+        if match is None:
+            break
+        tag = _read_tag(text, match)
+        if tag is None:
+            pos = match.end()
+            continue
+        tags.append(tag)
+        pos = tag.end
+
+    # Pair each closing tag with the nearest open tag of the same name. Tags
+    # left unpaired are text, such as a <Password> placeholder in prose.
+    pairs: dict[int, int] = {}
+    open_stack: list[int] = []
+    for i, tag in enumerate(tags):
+        if tag.kind == "open":
+            open_stack.append(i)
+        elif tag.kind == "close":
+            for depth in range(len(open_stack) - 1, -1, -1):
+                if tags[open_stack[depth]].name == tag.name:
+                    pairs[open_stack[depth]] = i
+                    del open_stack[depth:]
+                    break
+
+    def render(lo: int, hi: int, start: int, end: int) -> str:
+        """Render text[start:end], which holds tags[lo:hi]."""
+        out: list[str] = []
+        cursor = start
+        i = lo
+        while i < hi:
+            tag = tags[i]
+            if tag.kind == "self":
+                out.append(text[cursor : tag.start])
+                out.append(_apply(handlers, tag, ""))
+                cursor = tag.end
+                i += 1
+            elif tag.kind == "open" and i in pairs:
+                close = pairs[i]
+                out.append(text[cursor : tag.start])
+                inner = render(i + 1, close, tag.end, tags[close].start)
+                out.append(_apply(handlers, tag, inner))
+                cursor = tags[close].end
+                i = close + 1
+            else:
+                i += 1
+        out.append(text[cursor:end])
+        return "".join(out)
+
+    return render(0, len(tags), 0, len(text)).replace(_STEP_MARK, "Step")
+
+
+def _apply(handlers: Mapping[str, ComponentHandler], tag: _Tag, inner: str) -> str:
+    handler = handlers.get(tag.name)
+    if handler is None:
+        return _dedent(inner)
+    rendered = handler(tag.attrs, inner)
+    # A block component stands apart from the text around it.
+    return f"\n\n{rendered}\n\n" if "\n" in inner or "\n" in rendered else rendered
+
+
+# --------------------------------------------------------------------------- #
+# Text rules                                                                    #
+# --------------------------------------------------------------------------- #
+
+
+def _render_directives(text: str) -> str:
+    """Turn `:::note` blocks into a bold label and their content."""
+    out: list[str] = []
+    open_blocks: list[tuple[str, str, int]] = []
+    for line in text.split("\n"):
+        opened = _DIRECTIVE_OPEN.match(line)
+        if opened:
+            title = opened.group(3) or opened.group(4) or ""
+            open_blocks.append((opened.group(2), title, len(out)))
+            continue
+        if _DIRECTIVE_CLOSE.match(line) and open_blocks:
+            kind, title, start = open_blocks.pop()
+            inner = "\n".join(out[start:])
+            del out[start:]
+            out.extend(["", *_admonition(kind, title, inner).split("\n"), ""])
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def _variable_replacer(variables: Mapping[str, str]) -> Callable[[str], str]:
+    if not variables:
+        return lambda text: text
+    # Longest first, so "{C.PG_CONNECTOR}" is not read as "{C.PG" plus text.
+    keys = sorted(variables, key=len, reverse=True)
+    pattern = re.compile("|".join(re.escape(k) for k in keys))
+    return lambda text: pattern.sub(lambda m: variables[m.group(0)], text)
+
+
+def github_slug(heading: str) -> str:
+    """The anchor a site gives a heading (the github-slugger algorithm)."""
+    text = _MARKDOWN_LINK.sub(r"\1", heading).lower()
+    text = re.sub(r"[^\w\- ]", "", text, flags=re.UNICODE)
+    return text.replace(" ", "-")
+
+
+def clean_heading(heading: str) -> str:
+    """Heading text without link syntax or the anchor `annotate_headings` adds."""
+    text = _MARKDOWN_LINK.sub(r"\1", heading)
+    return re.sub(r"\s*\(#[^)]*\)\s*$", "", text).strip()
+
+
+def annotate_headings(markdown: str) -> str:
+    """Append ` (#anchor)` to each heading, which the importer reads back.
+
+    Repeated headings get the `-1`, `-2` suffixes a site gives them.
+    """
+    seen: dict[str, int] = {}
+    out: list[str] = []
+    fence = ""
+    for line in markdown.split("\n"):
+        opened = _FENCE_OPEN.match(line)
+        if fence:
+            stripped = line.strip()
+            if stripped.startswith(fence) and not stripped.strip(fence[0]):
+                fence = ""
+        elif opened:
+            fence = opened.group(2)
+        else:
+            match = _HEADING.match(line)
+            if match:
+                text = clean_heading(match.group(2))
+                slug = github_slug(text)
+                count = seen.get(slug, 0)
+                seen[slug] = count + 1
+                anchor = f"{slug}-{count}" if count else slug
+                line = f"{match.group(1)} {text} (#{anchor})" if anchor else line
+        out.append(line)
+    return "\n".join(out)
+
+
+# --------------------------------------------------------------------------- #
+# Entry points                                                                  #
+# --------------------------------------------------------------------------- #
+
+
+def convert(text: str, page: Path, root: Path, options: MdxOptions) -> Document:
+    """Convert the source of one page.
+
+    Args:
+        text: The file's content.
+        page: The file's path, which relative imports resolve against.
+        root: The repo checkout, which no import may leave.
+        options: How this repo writes its pages.
+    """
+    frontmatter, body = split_frontmatter(text)
+    replace_variables = _variable_replacer(options.variables)
+
+    mask = _CodeMask()
+    body = mask.mask(body)
+    body = _inline_partials(body, page, root, options, mask)
+    body = _MDX_COMMENT.sub("", body)
+    body = _HTML_COMMENT.sub("", body)
+    body = _render_directives(body)
+    body = _render_components(body, {**DEFAULT_COMPONENTS, **options.components})
+    # After the components, so a variable in an attribute is replaced too.
+    body = replace_variables(body)
+    body = _HTML_HEADING.sub(
+        lambda m: f"{'#' * int(m.group(1))} {' '.join(m.group(2).split())}", body
+    )
+    if options.link_base:
+        body = _ROOT_LINK.sub(rf"\g<1>{options.link_base}\g<2>", body)
+    body = mask.unmask(
+        body,
+        replace_variables if options.variables_in_code else lambda code: code,
+        replace_variables,
+    )
+
+    body = "\n".join(line.rstrip() for line in body.split("\n"))
+    body = _BLANK_RUN.sub("\n\n", body).strip("\n")
+    return Document(frontmatter=frontmatter, markdown=annotate_headings(body))
+
+
+def convert_file(page: Path, root: Path, options: MdxOptions) -> Document:
+    return convert(page.read_text(encoding="utf-8"), page, root, options)
+
+
+def route_of(
+    relative: PurePosixPath,
+    *,
+    strip_order_prefix: bool = False,
+    drop_route_groups: bool = False,
+) -> str:
+    """The site route of a content file, without a leading slash.
+
+    Args:
+        relative: The file's path under the content directory.
+        strip_order_prefix: Drop a leading "01-" that only orders the sidebar.
+        drop_route_groups: Drop "(group)" directories, which only group pages.
+    """
+    parts = list(relative.with_suffix("").parts)
+    if parts and parts[-1] == "index":
+        parts.pop()
+    if drop_route_groups:
+        parts = [p for p in parts if not (p.startswith("(") and p.endswith(")"))]
+    if strip_order_prefix:
+        parts = [re.sub(r"^\d+-", "", p) for p in parts]
+    return "/".join(parts)

@@ -41,8 +41,48 @@ workflows install with `uv sync --no-dev`.
 After changing dependencies, commit the regenerated `uv.lock`, or `uv lock
 --check` will fail in CI.
 
-There is no type checker configured for this code. `ruff` is the only Python
-tool that CI enforces.
+There is no type checker configured for this code.
+
+## Tests
+
+Unit tests live in `tests/` and run with [`pytest`](https://docs.pytest.org/).
+They need no database and no API key. `./check` runs them, and so does the
+`Lint Python` job.
+
+```bash
+uv run pytest
+```
+
+## Docs repos (`markdown_repo/`)
+
+`markdown_repo/` ingests docs straight from a repo of Markdown or MDX files,
+with no site build and no crawl. One pipeline serves every such repo:
+
+| Module | What it does |
+| --- | --- |
+| `mdx.py` | Converts one page to plain markdown: removes frontmatter, imports and comments, inlines partials, replaces variables, and turns components into markdown. Code blocks are never changed. |
+| `source.py` | `RepoDocsSource` describes a repo: its content directory, its site URL, how files map to routes, its variables and its components. `read_pages` reads every page of a checkout. |
+| `importer.py` | `MarkdownRepoImporter` chunks the pages and writes them through `DocumentImporter`. |
+
+To add a repo, describe it with a `RepoDocsSource`. A component that has no
+handler keeps its children and loses its tags, so a new repo converts
+reasonably before it has any handler of its own.
+
+Each chunk starts with its parent headings, and the first chunk of a section
+also has the section's own heading, so keyword search finds a section by its
+title. The server strips these again when it rebuilds a page
+(`src/util/docPages.ts`).
+
+Two guards protect the stored docs:
+
+- Every page converts before the first write. A page that fails stops the run
+  with the stored docs untouched.
+- A run stops when the checkout has less than half of the stored pages.
+  `allow_page_loss` turns this off.
+
+A chunk whose text did not change keeps its stored embedding, so a run after a
+small docs change calls the embedding API only for the chunks that changed.
+Turn this off (`reuse_embeddings=False`) after a change of the embedding model.
 
 ## Running the ingest in CI
 

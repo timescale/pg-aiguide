@@ -11,14 +11,21 @@ dependencies = [
     "openai>=1.97.1",
     "psycopg[binary,pool]>=3.2.9",
     "python-dotenv[cli]>=1.1.1",
+    "pyyaml>=6.0.2",
     "scrapy>=2.13.3",
     "tiktoken>=0.11.0",
 ]
 
 [dependency-groups]
 dev = [
+    "pytest>=8.4.0",
     "ruff>=0.14.5",
 ]
+
+[tool.pytest.ini_options]
+# The modules import each other as `ingest.<module>`, from the repo root.
+pythonpath = [".."]
+testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 88
