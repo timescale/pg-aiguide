@@ -29,12 +29,17 @@ VERSIONS_BY_SOURCE = {
 # Sources that `ingest/repo_docs.py` reads from a checkout of a docs repo.
 # `paths` is the sparse checkout: the content, and each file the source's
 # variables come from. `token_secret` names the secret that can read a private
-# repo. Keep this in step with `ingest/markdown_repo/sources.py`.
+# repo. `needs_ref` marks a repo whose default branch must not be ingested: a
+# run names the commit or tag, and "all" leaves the source out. Keep this in
+# step with `ingest/markdown_repo/sources.py`.
 REPO_SOURCES = {
     "tsdbe": {
         "repository": "timescale/enterprise",
         "paths": ["docs/live/content", "docs/live/blume.config.ts"],
         "token_secret": "TSDBE_DOCS_READ_TOKEN",
+        # The default branch has the docs of unreleased features, and this
+        # server is public. The enterprise repo starts a run for each release.
+        "needs_ref": True,
     },
 }
 
@@ -90,15 +95,28 @@ def resolve_versions(source: str, requested: list[str]) -> list[str]:
     return [v for v in supported if v in requested]
 
 
-def plan(source: str, versions: str) -> list[dict]:
-    """Build the full matrix for the requested source and versions."""
+def needs_ref(source: str) -> bool:
+    """True when a run of the source must name the commit or tag to ingest."""
+    return bool(REPO_SOURCES.get(source, {}).get("needs_ref"))
+
+
+def plan(source: str, versions: str, ref: str = "") -> list[dict]:
+    """Build the full matrix for the requested source, versions and ref."""
     requested = [v.strip() for v in versions.split(",") if v.strip()]
 
     if source == "all":
         if requested:
             raise ValueError("versions cannot be combined with source 'all'")
-        sources = SOURCE_ORDER
+        if ref:
+            raise ValueError("ref cannot be combined with source 'all'")
+        sources = [s for s in SOURCE_ORDER if not needs_ref(s)]
     elif source in VERSIONS_BY_SOURCE:
+        if ref and source not in REPO_SOURCES:
+            raise ValueError(f"source '{source}' does not take a ref")
+        if needs_ref(source) and not ref:
+            raise ValueError(
+                f"source '{source}' needs a ref: the commit or tag to ingest"
+            )
         sources = [source]
     else:
         raise ValueError(f"unknown source: {source}")
@@ -114,10 +132,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", default="all")
     parser.add_argument("--versions", default="")
+    parser.add_argument("--ref", default="")
     args = parser.parse_args()
 
     try:
-        entries = plan(args.source, args.versions)
+        entries = plan(args.source, args.versions, args.ref.strip())
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1

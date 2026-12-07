@@ -105,8 +105,8 @@ gh workflow run ingest-docs.yaml -f source=postgis -f versions=3.6
 # One environment only.
 gh workflow run ingest-docs.yaml -f source=tiger -f environment=dev
 
-# A docs repo at one commit. Without ref, its default branch.
-gh workflow run ingest-docs.yaml -f source=tsdbe -f ref=<commit>
+# The docs of one release of a docs repo.
+gh workflow run ingest-docs.yaml -f source=tsdbe -f ref=refs/tags/v2026.12.0-beta
 ```
 
 Ingests of one source overwrite each other's `_tmp` tables, so the workflow runs
@@ -118,13 +118,17 @@ version does not stop the rest.
 
 ### Docs repos
 
-A docs repo source (`tsdbe`) is ingested from a checkout of its repo. The repo
-starts the workflow itself when its docs change on its default branch, with its
-commit as `ref`, so the docs here follow each merge. The weekly run ingests the
-default branch as well.
+A docs repo source (`tsdbe`) is ingested from a checkout of its repo, at the
+commit or tag in the `ref` input. The repo starts the workflow itself.
+
+`tsdbe` is ingested for each release: `timescale/enterprise` starts a run with
+the release tag. Its default branch has the docs of unreleased features, and
+this server is public, so a `tsdbe` run without `ref` fails, and neither the
+weekly run nor `source=all` includes `tsdbe`.
 
 `.github/scripts/plan_ingest.py` lists each docs repo: its repository, the
-paths to check out, and the secret that can read it.
+paths to check out, the secret that can read it, and whether a run needs a
+`ref`.
 
 | Secret | Repo | Needs |
 | --- | --- | --- |
