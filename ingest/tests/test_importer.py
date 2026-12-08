@@ -252,6 +252,18 @@ def test_a_wrong_answer_is_tried_again_one_text_at_a_time(mangle):
     assert api.requests == [["a", "bbb", "cc"], "a", "bbb", "cc"]
 
 
+def test_embed_many_joins_several_requests_in_input_order(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(document_importer, "EMBED_BATCH_INPUTS", 2)
+    api = FakeEmbeddings(refuse="bad")
+    embeddings = importer_with(api).embed_many(["a", "bb", "bad", "cccc", "ddddd"])
+    assert embeddings == [[1.0], [2.0], None, [4.0], [5.0]]
+    # The refused middle batch is tried one text at a time; the last batch of
+    # one text is sent once.
+    assert api.requests == [["a", "bb"], ["bad", "cccc"], "bad", "cccc", "ddddd"]
+
+
 def test_a_refused_text_alone_is_not_sent_again():
     api = FakeEmbeddings(refuse="bad")
     assert importer_with(api).embed_many(["bad"]) == [None]
