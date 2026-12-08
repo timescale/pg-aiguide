@@ -461,3 +461,51 @@ def test_a_partial_that_starts_with_a_fence_after_a_list_marker(tmp_path: Path):
     assert convert(text, page, tmp_path, MdxOptions()).markdown == (
         "1.\n   ```bash\n   echo hi\n   ```\n2. Then this.\n\n## After (#after)\n\nText."
     )
+
+
+COMMENTED_FENCE = """Before.
+
+{/* An unfinished example:
+```sql
+SELECT secret FROM draft;
+*/}
+
+## Published
+
+After.
+
+<!--
+~~~
+old
+-->
+
+`{/*` and ``<!--`` in inline code are text.
+
+```js
+// {/* a comment marker in code is code
+const x = 1;
+```"""
+
+COMMENTED_FENCE_OUTPUT = """Before.
+
+## Published (#published)
+
+After.
+
+`{/*` and ``<!--`` in inline code are text.
+
+```js
+// {/* a comment marker in code is code
+const x = 1;
+```"""
+
+
+def test_a_fence_in_a_comment_is_part_of_the_comment(tmp_path: Path):
+    page = write_partials(tmp_path, {"_part.mdx": COMMENTED_FENCE})
+    assert convert(COMMENTED_FENCE, page, tmp_path, MdxOptions()).markdown == (
+        COMMENTED_FENCE_OUTPUT
+    )
+    text = "Intro.\n\n<include>./_part.mdx</include>\n\n## Last\n\nEnd."
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == (
+        f"Intro.\n\n{COMMENTED_FENCE_OUTPUT}\n\n## Last (#last)\n\nEnd."
+    )

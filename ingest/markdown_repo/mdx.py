@@ -173,6 +173,25 @@ def split_frontmatter(text: str, path: Path | None = None) -> tuple[dict, str]:
 # --------------------------------------------------------------------------- #
 
 
+_COMMENT_OPEN = re.compile(r"\{\s*/\*|<!--")
+_COMMENT_CLOSE = {"{": re.compile(r"\*/\s*\}"), "<": re.compile(r"-->")}
+
+
+def _comment_after(line: str, comment: str) -> str:
+    """The comment that is still open after `line`: "{" (MDX), "<" (HTML) or ""."""
+    pos = 0
+    while True:
+        if comment:
+            closed = _COMMENT_CLOSE[comment].search(line, pos)
+            if closed is None:
+                return comment
+            comment, pos = "", closed.end()
+        opened = _COMMENT_OPEN.search(line, pos)
+        if opened is None:
+            return ""
+        comment, pos = opened.group(0)[0], opened.end()
+
+
 class _CodeMask:
     """Swaps code for placeholders, so text rules never see code."""
 
@@ -199,8 +218,12 @@ class _CodeMask:
         def strip_indent(line: str) -> str:
             return line[len(indent) :] if line.startswith(indent) else line.lstrip()
 
+        # The closing delimiter of the comment a line ends in, or "".
+        comment = ""
         for line in text.split("\n"):
-            kind = fences.feed(line)
+            # Inside a comment a fence opens nothing: the comment, fence and
+            # all, is removed later.
+            kind = "text" if comment else fences.feed(line)
             if kind == "open":
                 indent = fences.indent
                 block = [strip_indent(line)]
@@ -213,7 +236,10 @@ class _CodeMask:
                 out.append(indent + self._hold("\n".join(block)))
             else:
                 line = _ATTR_TEMPLATE.sub(self._hold_template, line)
-                out.append(_INLINE_CODE.sub(lambda m: self._hold(m.group(0)), line))
+                line = _INLINE_CODE.sub(lambda m: self._hold(m.group(0)), line)
+                # After inline code is held, so a marker in it is text.
+                comment = _comment_after(line, comment)
+                out.append(line)
         if fences.in_code:
             # An unclosed fence runs to the end of the text. It gets its
             # closing line, so a partial that ends inside a fence does not
