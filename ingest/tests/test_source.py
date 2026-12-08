@@ -303,3 +303,41 @@ def test_a_page_title_that_looks_like_an_anchor_is_not_one(
     [page] = importer.get_pages()
     [chunk] = chunk_page(importer)
     assert importer.chunk_url(page.page, chunk) == "https://example.com/docs/c"
+
+
+def test_a_page_passes_props_to_its_partials(source: RepoDocsSource, tmp_path: Path):
+    content = tmp_path / "site" / "content"
+    partials = tmp_path / "site" / "partials"
+    content.mkdir(parents=True)
+    partials.mkdir(parents=True)
+    (partials / "_ip.mdx").write_text(
+        "Allow your IPs instead of a "
+        '<a href={props.vpcHref ?? "/security/vpc"}>VPC</a>.'
+        "{props.fluid && <> Not on {{product}} Fluid.</>}\n"
+    )
+    for name, tag in (("a", "<Ip />"), ("b", '<Ip vpcHref="/security/link" fluid />')):
+        (content / f"{name}.mdx").write_text(
+            f'---\ntitle: {name}\n---\nimport Ip from "@partials/_ip.mdx";\n\n{tag}\n'
+        )
+    assert [p.markdown for p in read_pages(source, tmp_path)] == [
+        'Allow your IPs instead of a <a href="/security/vpc">VPC</a>.',
+        'Allow your IPs instead of a <a href="/security/link">VPC</a>. '
+        "Not on Example DB Fluid.",
+    ]
+
+
+def test_an_expression_a_partial_cannot_read_stops_the_run(
+    source: RepoDocsSource, tmp_path: Path
+):
+    content = tmp_path / "site" / "content"
+    partials = tmp_path / "site" / "partials"
+    content.mkdir(parents=True)
+    partials.mkdir(parents=True)
+    (partials / "_list.mdx").write_text("{props.items.map((i) => <li>{i}</li>)}\n")
+    (content / "a.mdx").write_text(
+        'import List from "@partials/_list.mdx";\n\n<List />\n'
+    )
+    with pytest.raises(
+        ConversionError, match=r"a\.mdx: in partial .*_list\.mdx: cannot read"
+    ):
+        list(read_pages(source, tmp_path))

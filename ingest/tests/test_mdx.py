@@ -609,3 +609,246 @@ def test_a_nested_partial_with_attributes_is_inlined(tmp_path: Path):
     assert convert(text, page, tmp_path, MdxOptions()).markdown == (
         "Outer.\n\nInner text."
     )
+
+
+# Partial props: a page's attributes reach the partial it inlines.
+
+IP_ALLOW_LIST = (
+    "Restrict access without the need for a "
+    '<a href={props.vpcHref ?? "/security/vpc"}>Virtual Private Cloud</a>. More.'
+)
+
+
+def test_a_prop_or_its_default_fills_an_attribute(tmp_path: Path):
+    page = write_partials(tmp_path, {"_ip.mdx": IP_ALLOW_LIST})
+    head = 'import Ip from "./_ip.mdx";\n\n'
+    expected = (
+        "Restrict access without the need for a "
+        '<a href="{}">Virtual Private Cloud</a>. More.'
+    )
+    assert convert(f"{head}<Ip />", page, tmp_path, MdxOptions()).markdown == (
+        expected.format("/security/vpc")
+    )
+    text = f'{head}<Ip vpcHref="/security/privatelink" />'
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == (
+        expected.format("/security/privatelink")
+    )
+
+
+def test_a_prop_in_prose_is_replaced(tmp_path: Path):
+    page = write_partials(
+        tmp_path,
+        {
+            "_policy.mdx": (
+                "<h2>\n  Set a {props.policyType} policy on a\n  continuous aggregate\n"
+                "</h2>\n\nSee {props.count} {props.unit}s{props.missing}."
+            ),
+        },
+    )
+    text = (
+        'import Policy from "./_policy.mdx";\n\n'
+        '<Policy policyType="retention" count={3} unit={"day"} />'
+    )
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == (
+        "## Set a retention policy on a continuous aggregate "
+        "(#set-a-retention-policy-on-a-continuous-aggregate)\n\nSee 3 days."
+    )
+
+
+BILLING = """- **Compute**: {props.fluid ? <>billed by the minute on Fluid {C.SERVICE}s.</> : <>billed by the hour.</>}
+- **Storage**: {props.fluid ? <>The storage holds up to 128 TB on Fluid. It is metered
+  per minute.</> : <>The storage holds up to 64 TB
+  (typically 80-100 TB uncompressed) data.</>} You pay less.
+
+Backups are kept for 14 days{props.fluid && <>, 3 days on Fluid {C.SERVICE}s</>}.{!props.fluid && <> Fluid is not used.</>}
+
+|Writes|99.9% uptime SLA{props.fluid ? ' on Standard services' : ''}.|
+|Reads|{props.fluid ? <ul><li><strong>Fluid</strong>: not available</li></ul> : <>Possible, but use a <a href="../read-scaling">read replica</a>.</>}|
+
+{props.fluid ? 'On Standard services, HA replicas' : "HA replicas"} have their own address."""
+
+
+def test_conditionals_keep_the_branch_their_props_choose(tmp_path: Path):
+    page = write_partials(tmp_path, {"_billing.mdx": BILLING})
+    options = MdxOptions(variables={"{C.SERVICE}": "service"})
+    head = 'import Billing from "./_billing.mdx";\n\n'
+    assert convert(f"{head}<Billing fluid />", page, tmp_path, options).markdown == (
+        "- **Compute**: billed by the minute on Fluid services.\n"
+        "- **Storage**: The storage holds up to 128 TB on Fluid. It is metered\n"
+        "  per minute. You pay less.\n\n"
+        "Backups are kept for 14 days, 3 days on Fluid services.\n\n"
+        "|Writes|99.9% uptime SLA on Standard services.|\n"
+        "|Reads|<ul><li><strong>Fluid</strong>: not available</li></ul>|\n\n"
+        "On Standard services, HA replicas have their own address."
+    )
+    assert convert(f"{head}<Billing />", page, tmp_path, options).markdown == (
+        "- **Compute**: billed by the hour.\n"
+        "- **Storage**: The storage holds up to 64 TB\n"
+        "  (typically 80-100 TB uncompressed) data. You pay less.\n\n"
+        "Backups are kept for 14 days. Fluid is not used.\n\n"
+        "|Writes|99.9% uptime SLA.|\n"
+        '|Reads|Possible, but use a <a href="../read-scaling">read replica</a>.|\n\n'
+        "HA replicas have their own address."
+    )
+
+
+FORK_SERVICES = """import ForksVsBranches from "./_forks-vs-branches.mdx";
+
+Fork a service.{props.fluid && <> On Fluid, <a href="/branches">branches</a> are faster.</>}
+
+{props.fluid && <ForksVsBranches heading />}
+
+Done."""
+
+FORKS_VS_BRANCHES = """{props.heading && <h3 id="forks-and-branches">Forks and branches</h3>}
+
+{props.heading && <p>Fluid {C.SERVICE}s offer a lighter copy. A branch shares the {C.SERVICE}'s storage.</p>}
+
+| | Fork | Branch |
+|-|-|-|
+| Ready | Hours | Minutes |"""
+
+
+def test_a_conditional_partial_gets_the_props_its_tag_passes(tmp_path: Path):
+    page = write_partials(
+        tmp_path,
+        {
+            "_fork-services.mdx": FORK_SERVICES,
+            "_forks-vs-branches.mdx": FORKS_VS_BRANCHES,
+        },
+    )
+    options = MdxOptions(variables={"{C.SERVICE}": "service"})
+    head = 'import Forks from "./_fork-services.mdx";\n\n'
+    table = "| | Fork | Branch |\n|-|-|-|\n| Ready | Hours | Minutes |"
+    assert convert(f"{head}<Forks fluid />", page, tmp_path, options).markdown == (
+        'Fork a service. On Fluid, <a href="/branches">branches</a> are faster.\n\n'
+        "### Forks and branches (#forks-and-branches)\n\n"
+        "<p>Fluid services offer a lighter copy. A branch shares the service's "
+        f"storage.</p>\n\n{table}\n\nDone."
+    )
+    assert convert(f"{head}<Forks />", page, tmp_path, options).markdown == (
+        "Fork a service.\n\nDone."
+    )
+    # The partial used on its own, without the heading prop.
+    text = 'import F from "./_forks-vs-branches.mdx";\n\n<F />'
+    assert convert(text, page, tmp_path, options).markdown == table
+
+
+def test_a_partial_forwards_its_props_to_the_partial_it_chooses(tmp_path: Path):
+    page = write_partials(
+        tmp_path,
+        {
+            "_overview.mdx": (
+                'import Intro from "./_intro.mdx";\n\n'
+                "<Intro aws={props.aws} azure={props.azure} />"
+            ),
+            "_intro.mdx": (
+                'import TypesAws from "./_types-aws.mdx";\n'
+                'import TypesAzure from "./_types-azure.mdx";\n\n'
+                "Each user is a <a href={props.azure ? "
+                '"/azure/members" : "/aws/members"}>member</a>.\n\n'
+                "{props.azure ? <TypesAzure /> : <TypesAws aws={props.aws} />}"
+            ),
+            "_types-aws.mdx": (
+                "{props.aws ? <>Cloud on AWS</> : <>Cloud</>} offers Fluid."
+                "{!props.aws && <> Available on AWS only.</>}"
+            ),
+            "_types-azure.mdx": "Azure offers Standard.",
+        },
+    )
+    head = 'import Overview from "./_overview.mdx";\n\n'
+
+    def run(tag: str) -> str:
+        return convert(head + tag, page, tmp_path, MdxOptions()).markdown
+
+    assert run("<Overview aws />") == (
+        'Each user is a <a href="/aws/members">member</a>.\n\n'
+        "Cloud on AWS offers Fluid."
+    )
+    assert run("<Overview azure={true} />") == (
+        'Each user is a <a href="/azure/members">member</a>.\n\nAzure offers Standard.'
+    )
+    assert run("<Overview aws={false} />") == (
+        'Each user is a <a href="/aws/members">member</a>.\n\n'
+        "Cloud offers Fluid. Available on AWS only."
+    )
+
+
+def test_a_prop_passes_its_value_to_a_component(tmp_path: Path):
+    page = write_partials(
+        tmp_path,
+        {
+            "_cards.mdx": (
+                '<Card title={props.title} href={props.href ?? "/default"}>'
+                "Read {props.title}.</Card>"
+            ),
+        },
+    )
+    text = 'import Cards from "./_cards.mdx";\n\n<Cards title="Hypertables" />'
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == (
+        "- [Hypertables](/default): Read Hypertables."
+    )
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "{props.fluid.enabled}",
+        "{props.items.map((i) => <li>{i}</li>)}",
+        '{props.a || "b"}',
+        "{props.n + 1}",
+        "{props.fluid ? <>open</>}",
+        "{props.fluid && <>unclosed}",
+        "{props}",
+        "{format(props.value)}",
+        "<a href={props.base + '/x'}>x</a>",
+        "{props.fluid && <><br></>}",
+    ],
+)
+def test_an_expression_that_cannot_be_read_stops_the_conversion(
+    tmp_path: Path, expression: str
+):
+    page = write_partials(tmp_path, {"_part.mdx": f"Before.\n\n{expression}\n\nAfter."})
+    text = 'import Part from "./_part.mdx";\n\n<Part fluid />'
+    with pytest.raises(ConversionError) as error:
+        convert(text, page, tmp_path, MdxOptions())
+    message = str(error.value)
+    assert message.startswith(f"{page}: ")
+    assert str((tmp_path / "_part.mdx").resolve()) in message
+
+
+def test_a_kept_branch_reads_the_props_inside_it(tmp_path: Path):
+    page = write_partials(
+        tmp_path,
+        {
+            "_nested.mdx": (
+                "Billed{props.fluid && <> by the {props.unit ?? 'hour'}"
+                "{props.cap ? <> up to {props.cap} CPU</> : null}</>}."
+            ),
+        },
+    )
+    head = 'import Nested from "./_nested.mdx";\n\n'
+
+    def run(tag: str) -> str:
+        return convert(head + tag, page, tmp_path, MdxOptions()).markdown
+
+    assert run("<Nested />") == "Billed."
+    assert run("<Nested fluid />") == "Billed by the hour."
+    assert run('<Nested fluid unit="minute" cap={32} />') == (
+        "Billed by the minute up to 32 CPU."
+    )
+
+
+def test_a_partial_tag_that_cannot_be_read_stops_the_conversion(tmp_path: Path):
+    page = write_partials(tmp_path, {"_part.mdx": "Partial text."})
+    text = 'import Part from "./_part.mdx";\n\n<Part {...shared} />'
+    with pytest.raises(ConversionError, match=r"page\.mdx: cannot read the tag"):
+        convert(text, page, tmp_path, MdxOptions())
+
+
+def test_a_page_has_no_props(tmp_path: Path):
+    page = tmp_path / "page.mdx"
+    text = "A{props.fluid && <> B</>}{props.name} C."
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == "A C."
+    with pytest.raises(ConversionError, match=r"page\.mdx: .*props\.x\.y"):
+        convert("{props.x.y}", page, tmp_path, MdxOptions())
