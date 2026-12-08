@@ -56,7 +56,7 @@ _STEP_MARK = ""
 _FRONTMATTER_OPEN = re.compile(r"\A---[ \t\r]*(?:\n|\Z)")
 _FRONTMATTER_CLOSE = re.compile(r"^---[ \t\r]*(?:\n|\Z)", re.MULTILINE)
 _BYTE_ORDER_MARK = "\ufeff"
-_ATTR_TEMPLATE = re.compile(r"=\{`((?:[^`\\]|\\.)*)`\}")
+_ATTR_TEMPLATE = re.compile(r"=\s*\{\s*`((?:[^`\\]|\\.)*)`\s*\}")
 _INLINE_CODE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 _MASK = re.compile(rf"{_MASK_OPEN}(\d+){_MASK_CLOSE}")
 _MASK_ON_OWN_LINE = re.compile(
@@ -523,12 +523,19 @@ def _js_string(body: str) -> str:
     def one(match: re.Match[str]) -> str:
         escape = match.group(1)
         if escape.startswith("u") and len(escape) > 1:
-            return chr(int(escape.strip("u{}"), 16))
-        if escape in _JS_ESCAPES:
+            code = int(escape.strip("u{}"), 16)
+            if code <= 0x10FFFF:
+                return chr(code)
+        elif escape in _JS_ESCAPES:
             return _JS_ESCAPES[escape]
         raise _Unreadable(f"cannot read the string escape \\{escape}")
 
-    return _JS_ESCAPE.sub(one, body)
+    decoded = _JS_ESCAPE.sub(one, body)
+    try:
+        # A pair of \u escapes can be one character's UTF-16 surrogates.
+        return decoded.encode("utf-16", "surrogatepass").decode("utf-16")
+    except UnicodeError as e:
+        raise _Unreadable("a \\u escape is half of a character") from e
 
 
 def _atom_value(atom: re.Match[str], props: Mapping[str, Value]) -> Value:
@@ -662,6 +669,9 @@ class _PropsExpression:
         self.text = text
         self.pos = pos
         self.props = props
+        # Above 0 inside an operand whose value is not used, such as the
+        # right of a false `&&`: it is read, but its values are not tested.
+        self.unused = 0
 
     def read(self) -> Value:
         """The value of the expression; `pos` ends after its closing `}`."""
@@ -685,35 +695,52 @@ class _PropsExpression:
             found = self.text[self.pos : self.pos + 20].split("\n")[0]
             raise _Unreadable(f"expected {token!r} at {found!r}")
 
+    def _test(self, value: Value) -> bool:
+        return False if self.unused else _truthy(value)
+
+    def _operand(self, read: Callable[[], Value], used: bool) -> Value:
+        if used:
+            return read()
+        self.unused += 1
+        try:
+            return read()
+        finally:
+            self.unused -= 1
+
     def _conditional(self) -> Value:
         test = self._nullish()
         if not self._take("?"):
             return test
-        yes = self._conditional()
+        chosen = self._test(test)
+        yes = self._operand(self._conditional, chosen)
         self._expect(":")
-        no = self._conditional()
-        return yes if _truthy(test) else no
+        no = self._operand(self._conditional, not chosen)
+        return yes if chosen else no
 
     def _nullish(self) -> Value:
         value = self._and()
         while self._take("??"):
-            other = self._and()
-            if value is None:
+            if isinstance(value, _Opaque) and value.known is None and not self.unused:
+                raise _Unreadable(f"the value of {value.source} is not known")
+            used = value is None and not self.unused
+            other = self._operand(self._and, used)
+            if used:
                 value = other
         return value
 
     def _and(self) -> Value:
         value = self._not()
         while self._take("&&"):
-            other = self._not()
-            if _truthy(value):
+            used = self._test(value)
+            other = self._operand(self._not, used)
+            if used:
                 value = other
         return value
 
     def _not(self) -> Value:
         if self._peek("!") and not self._peek("!="):
             self.pos += 1
-            return not _truthy(self._not())
+            return not self._test(self._not())
         return self._primary()
 
     def _primary(self) -> Value:
@@ -755,22 +782,26 @@ def _as_attribute(name: str, value: Value, kind: str) -> str:
 
     Args:
         kind: "partial" for the tag of a partial, which keeps an explicit
-            false for the props it passes on; "html" for an HTML element,
-            whose value must be known; "component" otherwise.
+            false and a number for the props it passes on; "dropped" for a
+            component whose attributes are not rendered; "html" for an HTML
+            element; "component" for one whose handler reads them.
     """
     if isinstance(value, _Markup):
         raise _Unreadable(f"markup as the value of {name}")
     if isinstance(value, _Opaque):
-        if kind != "html":
-            return f"{name}={value.source}"
-        if value.known is None:
+        # An unknown value may only go where it is passed on or dropped.
+        if value.known is None and kind not in ("partial", "dropped"):
             raise _Unreadable(f"the value of {value.source} is not known")
-        return f'{name}="{value.source}"'
+        return (
+            f'{name}="{value.source}"' if kind == "html" else f"{name}={value.source}"
+        )
     if value is None or (value is False and kind != "partial"):
         return ""
     if isinstance(value, bool):
         return name if value else f"{name}={{false}}"
     if isinstance(value, (int, float)):
+        if kind == "html":
+            return f'{name}="{_number(value)}"'
         return f"{name}={{{_number(value)}}}"
     quote = '"' if '"' not in value else "'"
     if quote not in value:
@@ -804,13 +835,37 @@ def _expression_in_text(
         region = text[start : None if paragraph_end < 0 else paragraph_end]
     else:
         region = text[start:end]
+        if _js_literal(region[1:-1].strip())[0]:
+            # A string, such as {"props are text"}.
+            return text, end
     if _MENTIONS_PROPS.search(region):
         raise _Unreadable("props inside an expression this does not read")
     return text, start + 1 if end is None else end
 
 
+def _braces_use_props(text: str, start: int) -> bool:
+    """Whether an expression in the tag that starts at `start` uses props."""
+    i = start
+    while i < len(text) and text[i] != ">":
+        if text[i] != "{":
+            i += 1
+            continue
+        end = _matching_brace(text, i)
+        if end is None:
+            paragraph_end = text.find("\n\n", i)
+            end = len(text) if paragraph_end < 0 else paragraph_end
+        if _MENTIONS_PROPS.search(text, i, end):
+            return True
+        i = end
+    return False
+
+
 def _expressions_in_tag(
-    text: str, start: int, props: Mapping[str, Value], partials: Container[str]
+    text: str,
+    start: int,
+    props: Mapping[str, Value],
+    partials: Container[str],
+    handlers: Mapping[str, ComponentHandler],
 ) -> tuple[str, int]:
     """Evaluate the props expressions in the attributes of the tag at `start`.
 
@@ -821,15 +876,25 @@ def _expressions_in_tag(
         return text, start + 1
     tag = _read_attrs(text, start, opened.end(), opened.group(1), closing=False)
     if tag is None:
+        if _braces_use_props(text, start):
+            raise _Unreadable(f"cannot read the attributes of <{opened.group(1)}>")
         return text, start + 1
     if tag.name in partials:
         kind = "partial"
+    elif tag.name[0].islower():
+        kind = "html"
+    elif handlers.get(tag.name, _nothing) is _nothing:
+        # No handler keeps the children only; `_nothing` keeps nothing.
+        kind = "dropped"
     else:
-        kind = "html" if tag.name[0].islower() else "component"
+        kind = "component"
     end = tag.end
-    for name, (name_start, value_start, value_end) in reversed(tag.spans.items()):
+    for name, name_start, value_start, value_end in reversed(tag.spans):
         raw = text[value_start:value_end]
         if not raw.startswith("{") or not _MENTIONS_PROPS.search(raw):
+            continue
+        if _js_literal(raw[1:-1].strip())[0]:
+            # A string, such as {"see props.x"}.
             continue
         if not _PROPS_START.match(text, value_start):
             raise _Unreadable(f"props inside the value of {name}")
@@ -851,6 +916,7 @@ def _apply_props(
     where: str,
     mask: "_CodeMask",
     partials: Container[str] = (),
+    handlers: Mapping[str, ComponentHandler] | None = None,
 ) -> str:
     """Replace each `{props…}` expression in masked `text` with its value.
 
@@ -864,6 +930,8 @@ def _apply_props(
         where: Names the page, and the partial, in an error.
         mask: Holds the template attributes of `text`, which are checked.
         partials: The tag names of the Markdown partials `text` imports.
+        handlers: The component handlers, which tell a component whose
+            attributes are rendered from one whose attributes are dropped.
     """
     for held in mask.held_text(text):
         if _TEMPLATE_PROPS.search(held):
@@ -878,7 +946,9 @@ def _apply_props(
             if found.group(0) == "{":
                 text, pos = _expression_in_text(text, start, props)
             else:
-                text, pos = _expressions_in_tag(text, start, props, partials)
+                text, pos = _expressions_in_tag(
+                    text, start, props, partials, handlers or {}
+                )
         except _Unreadable as e:
             line_end = text.find("\n", start)
             line = text[start : None if line_end < 0 else line_end]
@@ -940,7 +1010,8 @@ def _inline_partials(
     # Before partials are looked for, so only the partials of the branch a
     # conditional keeps are read, with the props the page passes them.
     partials = {n for n, m in imports.items() if m.endswith((".md", ".mdx"))}
-    text = _apply_props(text, props or {}, where, mask, partials)
+    handlers = {**DEFAULT_COMPONENTS, **options.components}
+    text = _apply_props(text, props or {}, where, mask, partials, handlers)
 
     def load(module: str, partial_props: Mapping[str, Value]) -> str | None:
         try:
@@ -1014,7 +1085,7 @@ def _inline_partials(
                         else None,
                         options.variables,
                     )
-                    for attr, (_, value_start, value_end) in tag.spans.items()
+                    for attr, _, value_start, value_end in tag.spans
                 }
             except _Unreadable as e:
                 found = text[tag.start : tag.end][:120]
@@ -1047,9 +1118,9 @@ class _Tag:
     name: str
     kind: str  # "open", "close" or "self"
     attrs: Attrs
-    # By attribute: where its name starts, and where its value as written
-    # starts and ends (the same index for a bare attribute).
-    spans: dict[str, tuple[int, int, int]] = field(default_factory=dict)
+    # Each attribute in order: its name, where its name starts, and where its
+    # value as written starts and ends (the same index for a bare attribute).
+    spans: list[tuple[str, int, int, int]] = field(default_factory=list)
 
 
 def _read_tag(text: str, match: re.Match[str]) -> _Tag | None:
@@ -1068,7 +1139,7 @@ def _read_attrs(
     `pos` is the index after its name. Returns None when it is not a tag.
     """
     attrs: Attrs = {}
-    spans: dict[str, tuple[int, int, int]] = {}
+    spans: list[tuple[str, int, int, int]] = []
     while pos < len(text):
         char = text[pos]
         if char.isspace():
@@ -1090,11 +1161,11 @@ def _read_attrs(
             if value is None:
                 return None
             attrs[attr.group(0)] = value
-            spans[attr.group(0)] = (attr.start(), equals.end(), end)
+            spans.append((attr.group(0), attr.start(), equals.end(), end))
             pos = end
         else:
             attrs[attr.group(0)] = True
-            spans[attr.group(0)] = (attr.start(), pos, pos)
+            spans.append((attr.group(0), attr.start(), pos, pos))
     return None
 
 
@@ -1394,10 +1465,22 @@ def convert(text: str, page: Path, root: Path, options: MdxOptions) -> Document:
     )
     if options.link_base:
         body = _ROOT_LINK.sub(rf"\g<1>{options.link_base}\g<2>", body)
+
+    def template_text(held: str) -> str:
+        # A template string held from an attribute that is rendered. Once
+        # its variables are replaced, any `${…}` left is JavaScript.
+        text = replace_variables(held)
+        if "${" in text:
+            raise ConversionError(
+                f"{page}: cannot publish the template string {held[:120]!r}: "
+                "it interpolates a value that is not known"
+            )
+        return text
+
     body = mask.unmask(
         body,
         replace_variables if options.variables_in_code else lambda code: code,
-        replace_variables,
+        template_text,
     )
 
     body = "\n".join(line.rstrip() for line in body.split("\n"))

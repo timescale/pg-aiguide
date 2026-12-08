@@ -1057,3 +1057,123 @@ def test_a_fragment_closed_with_a_space(tmp_path: Path):
 def test_props_in_a_multi_line_code_span_are_left_alone(tmp_path: Path):
     partial = "Write `<P\n{props.x}\n/>` in MDX."
     assert props_markdown(tmp_path, partial, '<Part x="v" />') == partial
+
+
+# Partial props: final fixes.
+
+
+@pytest.mark.parametrize(
+    "partial",
+    [
+        "<Card title={props.x}>body</Card>",
+        "<Callout title={props.x}>body</Callout>",
+    ],
+)
+def test_an_unknown_prop_value_cannot_reach_a_rendered_attribute(
+    tmp_path: Path, partial: str
+):
+    with pytest.raises(ConversionError, match="not known"):
+        props_markdown(tmp_path, partial, "<Part x={getTitle()} />")
+
+
+def test_an_unknown_prop_value_can_reach_a_component_without_a_handler(
+    tmp_path: Path,
+):
+    partial = "<Widget src={props.x}>Kept text.</Widget>"
+    assert props_markdown(tmp_path, partial, "<Part x={img} />") == "Kept text."
+
+
+def test_an_unknown_prop_value_with_a_default_stops_the_run(tmp_path: Path):
+    with pytest.raises(ConversionError, match="not known"):
+        props_markdown(
+            tmp_path, "<Widget src={props.x ?? 'd'}>Kept.</Widget>", "<Part x={f()} />"
+        )
+
+
+def test_an_operand_that_is_not_used_needs_no_value(tmp_path: Path):
+    partial = "[{props.show && (props.x ? 'yes' : 'no')}]"
+    assert props_markdown(tmp_path, partial, "<Part x={someVar} />") == "[]"
+    partial = "[{props.show ? props.x && 'a' : 'b'}]"
+    assert props_markdown(tmp_path, partial, "<Part x={someVar} />") == "[b]"
+    # The syntax of an operand that is not used is still read.
+    with pytest.raises(ConversionError, match="cannot read"):
+        props_markdown(tmp_path, "{props.show && props.x.y}", "<Part />")
+
+
+@pytest.mark.parametrize(
+    ("partial", "tag"),
+    [
+        ("<Card title = {`Hello ${props.x}`} href='/a'>Hi</Card>", '<Part x="v" />'),
+        ("[{props.x}]", "<Part x={`Hello ${name}`} />"),
+        ("<Card title={`Hello ${name}`} href='/a'>Hi</Card>", "<Part />"),
+    ],
+)
+def test_an_interpolated_template_is_never_published(
+    tmp_path: Path, partial: str, tag: str
+):
+    with pytest.raises(ConversionError, match="template"):
+        props_markdown(tmp_path, partial, tag)
+
+
+def test_a_template_with_variables_or_no_interpolation_is_text(tmp_path: Path):
+    partial = "<Card title = {`Run ${C.PG}`} href='/a'>Hi</Card> [{props.x}]"
+    options = {"variables": {"${C.PG}": "Postgres"}}
+    assert props_markdown(tmp_path, partial, "<Part x={`plain`} />", **options) == (
+        "- [Run Postgres](/a): Hi [plain]"
+    )
+
+
+def test_a_braced_string_that_mentions_props_is_a_string(tmp_path: Path):
+    assert props_markdown(tmp_path, "[{props.x}]", '<Part x={"see props.y"} />') == (
+        "[see props.y]"
+    )
+    partial = '<a title={"see props.y"}>a</a> {"props are text"}'
+    assert props_markdown(tmp_path, partial, "<Part />") == partial
+
+
+def test_props_in_a_tag_that_cannot_be_read_stop_the_run(tmp_path: Path):
+    with pytest.raises(ConversionError, match="cannot read the attributes"):
+        props_markdown(
+            tmp_path,
+            "<a {...defaults} href={props.url}>more</a>",
+            '<Part url="/a b" />',
+        )
+    # Without props, such a tag is text, as before.
+    assert props_markdown(tmp_path, "<a {...d}>more</a>", "<Part />") == (
+        "<a {...d}>more</a>"
+    )
+
+
+def test_a_number_in_an_html_attribute_is_quoted(tmp_path: Path):
+    page = write_partials(
+        tmp_path,
+        {
+            "_outer.mdx": (
+                'import Inner from "./_inner.mdx";\n\n'
+                "<td colSpan={props.n}>A</td>\n\n<Inner n={props.n} />"
+            ),
+            "_inner.mdx": "[{props.n && <>{props.n}</>}]",
+        },
+    )
+    text = 'import Outer from "./_outer.mdx";\n\n<Outer n={4} />'
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == (
+        '<td colSpan="4">A</td>\n\n[4]'
+    )
+
+
+def test_a_surrogate_pair_escape_is_one_character(tmp_path: Path):
+    out = props_markdown(tmp_path, "[{props.x}]", '<Part x={"\\uD83D\\uDE80"} />')
+    assert out.encode("utf-8") == "[🚀]".encode()
+
+
+@pytest.mark.parametrize("escape", ["\\u{110000}", "\\uD83D", "\\uDE80x"])
+def test_an_escape_that_is_not_a_character_stops_the_run(tmp_path: Path, escape: str):
+    with pytest.raises(ConversionError, match="escape"):
+        props_markdown(tmp_path, "[{props.x}]", f'<Part x={{"{escape}"}} />')
+
+
+def test_a_repeated_attribute_is_read_each_time(tmp_path: Path):
+    partial = '<a href={props.x} title={props.x} href="/b">a</a>'
+    assert props_markdown(tmp_path, partial, '<Part x="/a" />') == (
+        '<a href="/a" title="/a" href="/b">a</a>'
+    )
