@@ -363,3 +363,8 @@ def test_an_import_right_after_an_export_is_read(tmp_path: Path):
 def test_prose_that_starts_like_a_named_import_is_kept():
     text = "import {\n  a list of words\n\nMore text."
     assert markdown(text) == text
+
+
+def test_inline_code_at_the_start_of_a_line_is_not_a_fence():
+    text = "```foo``` is a code span.\n\n## After"
+    assert markdown(text) == "```foo``` is a code span.\n\n## After (#after)"

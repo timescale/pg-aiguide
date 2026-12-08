@@ -8,6 +8,8 @@ which lines are code. They share this tracker, so they always agree.
 - A fence closes with a line of only the opener's character, at least as many
   as the opener has, at any indent. A "```" line therefore does not close a
   "~~~" or a "````" block, which can hold one.
+- A backtick fence's info string has no backtick, so "```foo```" at the
+  start of a line is inline code, not a fence (CommonMark).
 - A fence left open runs to the end of the text.
 
 The Postgres and PostGIS ingest keeps `ColumnZeroToggle`, the older rule.
@@ -54,7 +56,9 @@ class FenceTracker:
                 return "close"
             return "code"
         opened = _FENCE_OPEN.match(line)
-        if opened:
+        # A backtick fence's info string has no backtick (CommonMark), so
+        # "```foo```" at the start of a line is inline code.
+        if opened and not (opened.group(2)[0] == "`" and "`" in line[opened.end() :]):
             self.indent, self.marker = opened.group(1), opened.group(2)
             return "open"
         return "text"

@@ -19,6 +19,11 @@ def kinds(tracker: FenceTracker, text: str) -> list[str]:
         ("```\n```js\n~~~\n```", ["open", "code", "code", "close"]),
         # A longer closing fence closes.
         ("```\nx\n`````", ["open", "code", "close"]),
+        # A backtick in the info string makes the line inline code, not a
+        # fence. Tildes can have one.
+        ("```foo```\n# t", ["text", "text"]),
+        ("```js `x`\n# c\n```", ["text", "text", "open"]),
+        ("~~~ `x`\n# c\n~~~", ["open", "code", "close"]),
     ],
 )
 def test_fence_tracker(text: str, expected: list[str]):
