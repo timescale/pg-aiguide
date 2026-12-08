@@ -1,9 +1,16 @@
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from ingest.document_importer import DocumentImporter
+from ingest.constants import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_ID
+from ingest.document_importer import (
+    EMBED_BATCH_BYTES,
+    EMBED_BATCH_INPUTS,
+    DocumentImporter,
+    embedding_batches,
+)
 from ingest.markdown_repo.importer import MarkdownRepoImporter, _content_key
 from ingest.markdown_repo.source import RepoDocsSource
 
@@ -134,23 +141,82 @@ def test_a_checkout_without_pages_stops_before_any_query(
     assert staged == []
 
 
-def test_embed_reuses_a_stored_embedding_by_content(
+def test_embed_many_reuses_stored_embeddings_and_embeds_the_rest_at_once(
     source: RepoDocsSource, checkout: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    created: list[str] = []
+    requests: list[list[str]] = []
 
-    def embed_with_api(_self, content: str) -> list[float]:
-        created.append(content)
-        return [0.5]
+    def embed_with_api(_self, contents: list[str]) -> list[list[float]]:
+        requests.append(contents)
+        return [[float(len(content))] for content in contents]
 
-    monkeypatch.setattr(DocumentImporter, "embed", embed_with_api)
+    monkeypatch.setattr(DocumentImporter, "embed_many", embed_with_api)
     importer = MarkdownRepoImporter(source, checkout)
     importer._load_stored_embeddings(
         FakeConn(stored_chunks=[("same", "[1,2]")])  # type: ignore[arg-type]
     )
 
-    assert importer.embed("same") == "[1,2]"
-    assert importer.embed("same") == "[1,2]"
-    assert importer.embed("changed") == [0.5]
-    assert created == ["changed"]
-    assert (importer.embeddings_reused, importer.embeddings_created) == (2, 1)
+    embeddings = importer.embed_many(["new", "same", "changed", "same"])
+    assert embeddings == [[3.0], "[1,2]", [7.0], "[1,2]"]
+    assert requests == [["new", "changed"]]
+    assert (importer.embeddings_reused, importer.embeddings_created) == (2, 2)
+
+
+class FakeEmbeddings:
+    """Stands in for the embeddings API: records each request it gets."""
+
+    def __init__(self, refuse: str | None = None):
+        self.refuse = refuse
+        self.requests: list[str | list[str]] = []
+
+    def create(self, *, model: str, input: str | list[str], dimensions: int):
+        assert (model, dimensions) == (EMBEDDING_MODEL_ID, EMBEDDING_DIMENSIONS)
+        self.requests.append(input)
+        texts = [input] if isinstance(input, str) else input
+        if self.refuse in texts:
+            raise ValueError("refused")
+        # The API may answer in any order: `index` says which input it is.
+        data = [
+            SimpleNamespace(index=i, embedding=[float(len(text))])
+            for i, text in enumerate(texts)
+        ]
+        return SimpleNamespace(data=list(reversed(data)))
+
+
+class OnePageImporter(DocumentImporter):
+    def get_pages(self):
+        return []
+
+
+def importer_with(api: FakeEmbeddings) -> DocumentImporter:
+    importer = OnePageImporter("latest", "example_pages", "example_chunks")
+    importer._openai = SimpleNamespace(embeddings=api)  # type: ignore[assignment]
+    return importer
+
+
+def test_embed_many_sends_the_chunks_of_a_page_in_one_request():
+    api = FakeEmbeddings()
+    assert importer_with(api).embed_many(["a", "bbb", "cc"]) == [[1.0], [3.0], [2.0]]
+    assert api.requests == [["a", "bbb", "cc"]]
+
+
+def test_embed_many_of_no_chunks_sends_no_request():
+    api = FakeEmbeddings()
+    assert importer_with(api).embed_many([]) == []
+    assert api.requests == []
+
+
+def test_a_refused_request_is_tried_again_one_text_at_a_time():
+    api = FakeEmbeddings(refuse="bad")
+    assert importer_with(api).embed_many(["a", "bad", "cc"]) == [[1.0], None, [2.0]]
+    assert api.requests == [["a", "bad", "cc"], "a", "bad", "cc"]
+
+
+def test_embedding_batches_stay_under_the_limits_of_one_request():
+    big = "x" * (EMBED_BATCH_BYTES // 2 + 1)
+    assert list(embedding_batches([big, big, "small"])) == [[big], [big, "small"]]
+    many = ["x"] * (EMBED_BATCH_INPUTS + 1)
+    assert [len(batch) for batch in embedding_batches(many)] == [EMBED_BATCH_INPUTS, 1]
+    # A text counts by its bytes, which no token count exceeds.
+    wide = "é" * (EMBED_BATCH_BYTES // 2)
+    assert list(embedding_batches([wide, "x"])) == [[wide], ["x"]]
