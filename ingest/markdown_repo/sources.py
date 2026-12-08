@@ -9,7 +9,12 @@ import textwrap
 from collections.abc import Mapping
 from pathlib import Path
 
-from ingest.markdown_repo.mdx import DEFAULT_COMPONENTS, Attrs, ComponentHandler
+from ingest.markdown_repo.mdx import (
+    DEFAULT_COMPONENTS,
+    Attrs,
+    ComponentHandler,
+    ConversionError,
+)
 from ingest.markdown_repo.source import RepoDocsSource
 from ingest.markdown_repo.ts_constants import read_object_array, read_string_constants
 
@@ -123,6 +128,44 @@ def _described_card(attrs: Attrs, inner: str) -> str:
     return DEFAULT_COMPONENTS["Card"](attrs, inner)
 
 
+_JS_FALSY_LITERALS = {"false", "null", "undefined"}
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _shown(when: str | bool) -> bool:
+    """`Boolean(when)`, for the forms the converter passes a `when` in.
+
+    True is a bare attribute or a prop that was passed, a missing attribute
+    is undefined, and a braced literal keeps its braces ("{false}", "{0}").
+    A braced string arrives decoded, so a number written as text ("0") could
+    be the number 0, which is false, and cannot be told apart: it raises,
+    like any expression, variable or template.
+    """
+    if isinstance(when, bool):
+        return when
+    braced = re.fullmatch(r"\{\s*(.*?)\s*\}", when, re.DOTALL)
+    if braced:
+        literal = braced.group(1)
+        if literal in _JS_FALSY_LITERALS:
+            return False
+        if literal == "true":
+            return True
+        if _NUMBER.fullmatch(literal):
+            return float(literal) != 0
+    elif not _NUMBER.fullmatch(when.strip()) and "\ue000" not in when:
+        return when != ""
+    raise ConversionError(
+        f"<Show when={when}>: cannot tell whether it shows its content"
+    )
+
+
+def _show(attrs: Attrs, inner: str) -> str:
+    """The site's Show: its children when `when` is truthy, else nothing."""
+    return (
+        textwrap.dedent(inner).strip("\n") if _shown(attrs.get("when", False)) else ""
+    )
+
+
 # Tiger Data docs: timescale/Tiger-Data-Docs, an Astro Starlight site. The
 # REST API reference is generated from an OpenAPI file, so it is not here.
 TIGER = RepoDocsSource(
@@ -144,6 +187,8 @@ TIGER = RepoDocsSource(
         # The three deployment choices on the landing page.
         "HeroGetStartedCard": _described_card,
         "CommunityBadge": lambda _attrs, _inner: "Community.",
+        # Content for one product, which a partial shows when a prop is set.
+        "Show": _show,
         # The script of the docs testing tool, which a reader never sees.
         "TestPlan": lambda _attrs, _inner: "",
     },

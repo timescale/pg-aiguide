@@ -2,7 +2,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 from ingest.markdown_repo.importer import MarkdownRepoImporter
-from ingest.markdown_repo.mdx import MdxOptions, convert
+from ingest.markdown_repo.mdx import ConversionError, MdxOptions, convert
 from ingest.markdown_repo.source import read_pages
 from ingest.markdown_repo.sources import (
     SOURCES,
@@ -310,3 +310,106 @@ def test_a_related_content_card_without_a_link_or_description(tmp_path: Path):
     assert convert(page.read_text(), page, tmp_path, options).markdown == (
         "- Hypertables"
     )
+
+
+START_CODING = """import * as C from "@constants";
+import Show from "@components/Show.astro";
+
+Node.js talks to {C.PG} through `pg`.
+
+<Show when={props.cloud}>
+
+If your connection string has `sslmode=require`, write `sslmode=verify-full`.
+
+</Show>
+
+## Connect
+
+Run `connect.js`.
+"""
+
+
+def test_show_renders_its_children_only_when_the_page_passes_the_prop(
+    tmp_path: Path,
+):
+    # The shape of the _start-coding-*.mdx partials of Tiger-Data-Docs#808.
+    tiger_checkout(tmp_path)
+    (tmp_path / "src/partials").mkdir()
+    (tmp_path / "src/partials/_start-coding-node.mdx").write_text(START_CODING)
+    quickstart = tmp_path / "src/content/docs/get-started"
+    quickstart.mkdir(parents=True)
+    head = 'import StartCodingNode from "@partials/_start-coding-node.mdx";\n\n'
+    (quickstart / "connect-your-app.mdx").write_text(
+        f"---\ntitle: Self-hosted\n---\n{head}<StartCodingNode />\n"
+    )
+    (quickstart / "connect-your-app-cloud.mdx").write_text(
+        f"---\ntitle: Cloud\n---\n{head}<StartCodingNode cloud />\n"
+    )
+    pages = {p.title: p.markdown for p in read_pages(TIGER, tmp_path)}
+    sslmode = (
+        "If your connection string has `sslmode=require`, write `sslmode=verify-full`."
+    )
+    assert pages["Cloud"] == (
+        f"Node.js talks to PostgreSQL through `pg`.\n\n{sslmode}\n\n"
+        "## Connect (#connect)\n\nRun `connect.js`."
+    )
+    assert pages["Self-hosted"] == (
+        "Node.js talks to PostgreSQL through `pg`.\n\n"
+        "## Connect (#connect)\n\nRun `connect.js`."
+    )
+
+
+def show_markdown(root: Path, tag: str) -> str:
+    tiger_checkout(root)
+    page = root / "src/content/docs/a.mdx"
+    page.write_text(f"Before.\n\n{tag}\n\nShown.\n\n</Show>\n\nAfter.")
+    return convert(page.read_text(), page, root, TIGER.mdx_options(root)).markdown
+
+
+@pytest.mark.parametrize(
+    ("tag", "shown"),
+    [
+        ("<Show when>", True),
+        ("<Show>", False),
+        ("<Show when={true}>", True),
+        ("<Show when={false}>", False),
+        ("<Show when={null}>", False),
+        ("<Show when={undefined}>", False),
+        ("<Show when={0}>", False),
+        ("<Show when={1}>", True),
+        ('<Show when={""}>', False),
+        ('<Show when={"no"}>', True),
+        ('<Show when="yes">', True),
+        ('<Show when="">', False),
+    ],
+)
+def test_show_follows_javascript_truthiness(tmp_path: Path, tag: str, shown: bool):
+    expected = "Before.\n\nShown.\n\nAfter." if shown else "Before.\n\nAfter."
+    assert show_markdown(tmp_path, tag) == expected
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "<Show when={isCloud}>",
+        "<Show when={!true}>",
+        "<Show when={C.PG}>",
+        "<Show when={`x`}>",
+        '<Show when="0">',
+    ],
+)
+def test_show_with_a_condition_it_cannot_decide_stops_the_run(tmp_path: Path, tag: str):
+    with pytest.raises(ConversionError, match="<Show when=.*cannot tell"):
+        show_markdown(tmp_path, tag)
+
+
+def test_a_number_prop_passed_to_show_stops_the_run(tmp_path: Path):
+    # A number reaches the handler as text, and "0" and 0 differ in JavaScript.
+    tiger_checkout(tmp_path)
+    (tmp_path / "src/partials").mkdir()
+    (tmp_path / "src/partials/_p.mdx").write_text("<Show when={props.n}>X</Show>")
+    (tmp_path / "src/content/docs/a.mdx").write_text(
+        'import P from "@partials/_p.mdx";\n\n<P n={0} />\n'
+    )
+    with pytest.raises(ConversionError, match="<Show when=.*cannot tell"):
+        list(read_pages(TIGER, tmp_path))
