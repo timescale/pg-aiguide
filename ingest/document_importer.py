@@ -2,7 +2,9 @@ import json
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
+from functools import cached_property
 
+import openai
 import psycopg
 from ingest.constants import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_ID
 from ingest.models import Chunk, Page, PageSource
@@ -10,6 +12,30 @@ from ingest.utils.chunking import chunk_markdown_lines
 from ingest.utils.locking import acquire_ingest_lock
 from ingest.utils.openai_client import make_openai_client
 from psycopg.sql import SQL, Identifier
+
+# One embeddings request takes at most 300,000 tokens and 2,048 inputs. A
+# token is at least one byte, so the byte limit keeps a request under both.
+EMBED_BATCH_BYTES = 200_000
+EMBED_BATCH_INPUTS = 256
+
+Embedding = list[float] | str | None
+
+
+def embedding_batches(contents: list[str]) -> Iterable[list[str]]:
+    """Split texts into the groups that one embeddings request can take."""
+    batch: list[str] = []
+    size = 0
+    for content in contents:
+        length = len(content.encode())
+        if batch and (
+            size + length > EMBED_BATCH_BYTES or len(batch) >= EMBED_BATCH_INPUTS
+        ):
+            yield batch
+            batch, size = [], 0
+        batch.append(content)
+        size += length
+    if batch:
+        yield batch
 
 
 class DocumentImporter(ABC):
@@ -27,8 +53,12 @@ class DocumentImporter(ABC):
     # Embedding                                                            #
     # ------------------------------------------------------------------ #
 
+    @cached_property
+    def _openai(self) -> openai.OpenAI:
+        return make_openai_client()
+
     def embed(self, content: str) -> list[float] | None:
-        client = make_openai_client()
+        client = self._openai
         try:
             return (
                 client.embeddings.create(
@@ -42,6 +72,41 @@ class DocumentImporter(ABC):
         except Exception as e:
             print(f"  Warning: Failed to generate embedding: {e}")
             return None
+
+    def embed_many(self, contents: list[str]) -> list[Embedding]:
+        """Embed the chunks of a page, in as few requests as their size allows.
+
+        A request that fails is tried again one text at a time, so one text
+        the API refuses costs only its own embedding.
+        """
+        embeddings: list[Embedding] = []
+        for batch in embedding_batches(contents):
+            if len(batch) == 1:
+                # Its retry would be the same request.
+                embeddings.append(self.embed(batch[0]))
+                continue
+            # Outside the try, as in `embed`: a missing API key stops the run.
+            client = self._openai
+            try:
+                response = client.embeddings.create(
+                    model=EMBEDDING_MODEL_ID,
+                    input=batch,
+                    dimensions=EMBEDDING_DIMENSIONS,
+                )
+                by_index = {item.index: item.embedding for item in response.data}
+                if len(response.data) != len(batch) or set(by_index) != set(
+                    range(len(batch))
+                ):
+                    raise ValueError(
+                        f"expected {len(batch)} embeddings, got {len(response.data)}"
+                    )
+                # Complete before it is added: a failure retries the whole batch.
+                created = [by_index[i] for i in range(len(batch))]
+                embeddings.extend(created)
+            except Exception as e:
+                print(f"  Warning: Failed to embed {len(batch)} chunks at once: {e}")
+                embeddings.extend(self.embed(content) for content in batch)
+        return embeddings
 
     # ------------------------------------------------------------------ #
     # Database helpers                                                     #
@@ -62,10 +127,15 @@ class DocumentImporter(ABC):
         assert row is not None
         page.id = row[0]
 
-    def insert_chunk(self, conn: psycopg.Connection, page: Page, chunk: Chunk) -> None:
+    def insert_chunk(
+        self,
+        conn: psycopg.Connection,
+        page: Page,
+        chunk: Chunk,
+        embedding: Embedding,
+    ) -> None:
         print(f"header: {chunk.header}")
         url = self.chunk_url(page, chunk)
-        embedding = self.embed(chunk.content)
         conn.execute(
             f"""
             INSERT INTO docs.{self.chunks_table}_tmp
@@ -309,8 +379,9 @@ class DocumentImporter(ABC):
                 heading_levels=source.heading_levels,
             )
             self.insert_page(conn, source.page)
-            for chunk in chunks:
-                self.insert_chunk(conn, source.page, chunk)
+            embeddings = self.embed_many([chunk.content for chunk in chunks])
+            for chunk, embedding in zip(chunks, embeddings, strict=True):
+                self.insert_chunk(conn, source.page, chunk, embedding)
             conn.commit()
             self.update_page_stats(conn, source.page)
             conn.commit()

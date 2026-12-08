@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 import psycopg
-from ingest.document_importer import DocumentImporter
+from ingest.document_importer import DocumentImporter, Embedding
 from ingest.markdown_repo.mdx import clean_heading
 from ingest.markdown_repo.source import RepoDocsSource, RepoPage, read_pages
 from ingest.models import Chunk, Page, PageSource
@@ -83,13 +83,19 @@ class MarkdownRepoImporter(DocumentImporter):
                 return page.url + anchor.group(1).lower()
         return page.url
 
-    def embed(self, content: str) -> list[float] | str | None:
-        stored = self._stored_embeddings.get(_content_key(content))
-        if stored is not None:
-            self.embeddings_reused += 1
-            return stored
-        self.embeddings_created += 1
-        return super().embed(content)
+    def embed_many(self, contents: list[str]) -> list[Embedding]:
+        """Reuse the stored embedding of each unchanged text; embed the rest."""
+        embeddings: list[Embedding] = [
+            self._stored_embeddings.get(_content_key(content)) for content in contents
+        ]
+        missing = [i for i, embedding in enumerate(embeddings) if embedding is None]
+        if missing:
+            created = super().embed_many([contents[i] for i in missing])
+            for i, embedding in zip(missing, created, strict=True):
+                embeddings[i] = embedding
+        self.embeddings_reused += len(contents) - len(missing)
+        self.embeddings_created += len(missing)
+        return embeddings
 
     def _check_page_loss(self, conn: psycopg.Connection) -> None:
         row = conn.execute(
