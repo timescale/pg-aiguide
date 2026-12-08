@@ -1,6 +1,8 @@
 from pathlib import Path, PurePosixPath
 
+import pytest
 from ingest.markdown_repo.importer import MarkdownRepoImporter
+from ingest.markdown_repo.mdx import ConversionError
 from ingest.markdown_repo.source import RepoDocsSource, read_pages
 from ingest.utils.chunking import chunk_markdown_lines
 
@@ -151,3 +153,16 @@ def test_repo_chunks_read_fences_the_way_the_converter_does(
     assert "# Extract service_id from the JSON response" in chunks[0].content
     assert "# Not a heading either" in chunks[0].content
     assert chunks[1].content.startswith("# API\n\n## Security best practices\n\n")
+
+
+def test_a_draft_with_invalid_frontmatter_stops_the_run(
+    source: RepoDocsSource, tmp_path: Path
+):
+    content = tmp_path / "site" / "content"
+    content.mkdir(parents=True)
+    (content / "a.mdx").write_text("---\ntitle: Fine\n---\n\nPublished.")
+    (content / "b.mdx").write_text(
+        "---\ntitle: Draft: not ready\ndraft: true\n---\n\nSecret plans."
+    )
+    with pytest.raises(ConversionError, match=r"b\.mdx: invalid frontmatter"):
+        list(read_pages(source, tmp_path))

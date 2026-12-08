@@ -2,6 +2,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 from ingest.markdown_repo.mdx import (
+    ConversionError,
     MdxOptions,
     annotate_headings,
     clean_heading,
@@ -264,3 +265,20 @@ def test_headings_after_a_mixed_indent_fence_are_annotated():
         "```",
         "~~~",
     ]
+
+
+@pytest.mark.parametrize(
+    "frontmatter",
+    [
+        "title: A: B\ndraft: true",  # a colon in a plain value
+        "title: [unclosed\ndraft: true",
+        "- a list",
+    ],
+)
+def test_invalid_frontmatter_names_the_file(frontmatter: str):
+    with pytest.raises(ConversionError, match=r"/repo/page\.mdx: .*frontmatter"):
+        markdown(f"---\n{frontmatter}\n---\nBody\n")
+
+
+def test_empty_frontmatter_is_an_empty_mapping():
+    assert split_frontmatter("---\n# only a comment\n---\nBody") == ({}, "Body")

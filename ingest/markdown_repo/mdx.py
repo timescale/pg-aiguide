@@ -128,16 +128,33 @@ class Document:
 # --------------------------------------------------------------------------- #
 
 
-def split_frontmatter(text: str) -> tuple[dict, str]:
-    """Return the parsed YAML frontmatter and the text after it."""
+class ConversionError(ValueError):
+    """A page cannot be converted without losing what a reader sees."""
+
+
+def split_frontmatter(text: str, path: Path | None = None) -> tuple[dict, str]:
+    """Return the parsed YAML frontmatter and the text after it.
+
+    Frontmatter that is not a YAML mapping raises `ConversionError`. Parsing
+    around it would lose settings such as `draft: true`.
+
+    Args:
+        text: The file's content.
+        path: The file, which an error names.
+    """
     match = _FRONTMATTER.match(text)
     if not match:
         return {}, text
+    name = path or "page"
     try:
         data = yaml.safe_load(match.group(1))
-    except yaml.YAMLError:
-        data = None
-    return (data if isinstance(data, dict) else {}), text[match.end() :]
+    except yaml.YAMLError as e:
+        raise ConversionError(f"{name}: invalid frontmatter: {e}") from e
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise ConversionError(f"{name}: frontmatter is not a mapping of keys")
+    return data, text[match.end() :]
 
 
 # --------------------------------------------------------------------------- #
@@ -283,7 +300,7 @@ def _inline_partials(
         target = _resolve_module(module, page, root, options)
         if target is None:
             return None
-        _, body = split_frontmatter(target.read_text(encoding="utf-8"))
+        _, body = split_frontmatter(target.read_text(encoding="utf-8"), target)
         body = mask.mask(body)
         return _inline_partials(body, target, root, options, mask, depth + 1).strip(
             "\n"
@@ -643,7 +660,7 @@ def convert(text: str, page: Path, root: Path, options: MdxOptions) -> Document:
         root: The repo checkout, which no import may leave.
         options: How this repo writes its pages.
     """
-    frontmatter, body = split_frontmatter(text)
+    frontmatter, body = split_frontmatter(text, page)
     replace_variables = _variable_replacer(options.variables)
 
     mask = _CodeMask()
