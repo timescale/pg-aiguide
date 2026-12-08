@@ -1,6 +1,8 @@
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
+from ingest.utils.fences import ColumnZeroToggle, FenceTracker
+
 
 @dataclass
 class Page:
@@ -32,3 +34,4 @@ class PageSource:
     header_transform: Callable[[str], str] | None = None
     with_headings: bool = False
     heading_clean: Callable[[str], str] | None = None
+    fences: type[FenceTracker] = ColumnZeroToggle

@@ -243,3 +243,24 @@ def test_a_partial_is_inlined_at_the_indent_of_its_tag(tmp_path: Path):
 def test_an_export_ends_at_a_blank_line():
     text = "export const meta = {\n  a: 1,\n};\n\nText."
     assert markdown(text) == "Text."
+
+
+def test_a_fence_closes_at_the_indent_it_opened_at():
+    text = "```bash\ncurl x\n ```\n\n## After"
+    assert markdown(text) == "```bash\ncurl x\n```\n\n## After (#after)"
+
+
+def test_headings_after_a_mixed_indent_fence_are_annotated():
+    text = "```bash\n# comment\n ```\n\n## After\n\n~~~\n## in tildes\n```\n~~~"
+    assert annotate_headings(text).split("\n") == [
+        "```bash",
+        "# comment",
+        " ```",
+        "",
+        "## After (#after)",
+        "",
+        "~~~",
+        "## in tildes",
+        "```",
+        "~~~",
+    ]

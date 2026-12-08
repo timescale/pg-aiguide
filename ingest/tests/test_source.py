@@ -90,6 +90,7 @@ def test_chunks_carry_their_headings_and_anchors(
         initial_header_path=install.initial_header_path,
         with_headings=install.with_headings,
         heading_clean=install.heading_clean,
+        fences=install.fences,
     )
 
     assert [c.header_path for c in chunks] == [
@@ -109,3 +110,44 @@ def test_chunks_carry_their_headings_and_anchors(
         "https://example.com/docs/install#steps-1",
     ]
     assert install.page.filename == str(PurePosixPath("(01-start)/01-install.mdx"))
+
+
+def chunk_page(importer: MarkdownRepoImporter, index: int = 0):
+    page = list(importer.get_pages())[index]
+    return chunk_markdown_lines(
+        page.lines,
+        initial_header=page.initial_header,
+        initial_header_path=page.initial_header_path,
+        with_headings=page.with_headings,
+        heading_clean=page.heading_clean,
+        fences=page.fences,
+    )
+
+
+def test_repo_chunks_read_fences_the_way_the_converter_does(
+    source: RepoDocsSource, tmp_path: Path
+):
+    content = tmp_path / "site" / "content"
+    content.mkdir(parents=True)
+    (content / "_api.mdx").write_text(
+        "```bash\n"
+        "# Extract service_id from the JSON response\n"
+        'curl -X GET "${API_BASE_URL}/projects"\n'
+        " ```\n"
+    )
+    (content / "api.mdx").write_text(
+        "---\ntitle: API\n---\n\n"
+        "## Call it\n\n<include>./_api.mdx</include>\n\nThat lists the services.\n\n"
+        "````md\nA page can show code:\n\n```bash\n# Not a heading either\n```\n````\n\n"
+        "## Security best practices\n\nKeep the keys secret, and rotate them often.\n"
+    )
+    importer = MarkdownRepoImporter(source, tmp_path)
+    importer.pages = list(read_pages(source, tmp_path))
+    chunks = chunk_page(importer)
+    assert [c.header_path for c in chunks] == [
+        ["API", "Call it (#call-it)"],
+        ["API", "Security best practices (#security-best-practices)"],
+    ]
+    assert "# Extract service_id from the JSON response" in chunks[0].content
+    assert "# Not a heading either" in chunks[0].content
+    assert chunks[1].content.startswith("# API\n\n## Security best practices\n\n")

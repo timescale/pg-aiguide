@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 import yaml
+from ingest.utils.fences import FenceTracker
 
 # Attribute values are strings, or True for a bare attribute.
 Attrs = dict[str, str | bool]
@@ -42,7 +43,6 @@ _MASK_CLOSE = ""
 _STEP_MARK = ""
 
 _FRONTMATTER = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.DOTALL)
-_FENCE_OPEN = re.compile(r"^([ \t]*)(`{3,}|~{3,})")
 _ATTR_TEMPLATE = re.compile(r"=\{`((?:[^`\\]|\\.)*)`\}")
 _INLINE_CODE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 _MASK = re.compile(rf"{_MASK_OPEN}(\d+){_MASK_CLOSE}")
@@ -165,28 +165,28 @@ class _CodeMask:
     def mask(self, text: str) -> str:
         out: list[str] = []
         block: list[str] = []
-        fence = ""
+        fences = FenceTracker()
         indent = ""
 
         def strip_indent(line: str) -> str:
             return line[len(indent) :] if line.startswith(indent) else line.lstrip()
 
         for line in text.split("\n"):
-            if fence:
-                block.append(strip_indent(line))
-                stripped = line.strip()
-                if stripped.startswith(fence) and not stripped.strip(fence[0]):
-                    out.append(indent + self._hold("\n".join(block)))
-                    block, fence = [], ""
-                continue
-            opened = _FENCE_OPEN.match(line)
-            if opened:
-                indent, fence = opened.group(1), opened.group(2)
+            kind = fences.feed(line)
+            if kind == "open":
+                indent = fences.indent
                 block = [strip_indent(line)]
-                continue
-            line = _ATTR_TEMPLATE.sub(self._hold_template, line)
-            out.append(_INLINE_CODE.sub(lambda m: self._hold(m.group(0)), line))
-        if fence:
+            elif kind == "code":
+                block.append(strip_indent(line))
+            elif kind == "close":
+                # The bare fence, so the block closes at the indent it opened
+                # at, whatever the indent of the closing line.
+                block.append(line.strip())
+                out.append(indent + self._hold("\n".join(block)))
+            else:
+                line = _ATTR_TEMPLATE.sub(self._hold_template, line)
+                out.append(_INLINE_CODE.sub(lambda m: self._hold(m.group(0)), line))
+        if fences.in_code:
             # An unclosed fence runs to the end of the page.
             out.append(indent + self._hold("\n".join(block)))
         return "\n".join(out)
@@ -614,16 +614,9 @@ def annotate_headings(markdown: str) -> str:
     """
     seen: dict[str, int] = {}
     out: list[str] = []
-    fence = ""
+    fences = FenceTracker()
     for line in markdown.split("\n"):
-        opened = _FENCE_OPEN.match(line)
-        if fence:
-            stripped = line.strip()
-            if stripped.startswith(fence) and not stripped.strip(fence[0]):
-                fence = ""
-        elif opened:
-            fence = opened.group(2)
-        else:
+        if fences.feed(line) == "text":
             match = _HEADING.match(line)
             if match:
                 text = clean_heading(match.group(2))

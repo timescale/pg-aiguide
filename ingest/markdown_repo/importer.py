@@ -9,6 +9,7 @@ from ingest.document_importer import DocumentImporter
 from ingest.markdown_repo.mdx import clean_heading
 from ingest.markdown_repo.source import RepoDocsSource, RepoPage, read_pages
 from ingest.models import Page, PageSource
+from ingest.utils.fences import FenceTracker
 
 # A run that would drop more than this share of the stored pages stops, so a
 # bad checkout or a moved content directory cannot empty the docs.
@@ -60,6 +61,7 @@ class MarkdownRepoImporter(DocumentImporter):
                 initial_header_path=[page.title],
                 with_headings=True,
                 heading_clean=clean_heading,
+                fences=FenceTracker,
             )
 
     def embed(self, content: str) -> list[float] | str | None:

@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterable
 from ingest.constants import MAX_CHUNK_TOKENS, MIN_CHUNK_TOKENS
 from ingest.encoder import ENC
 from ingest.models import Chunk
+from ingest.utils.fences import ColumnZeroToggle, FenceTracker
 
 
 def heading_prefixes(
@@ -76,7 +77,6 @@ def create_chunks(
 
 
 _HEADER_PATTERN = re.compile(r"^(#{1,6}) (.+)$")
-_CODEBLOCK_PATTERN = re.compile(r"^```")
 _MARKDOWN_LINK_PATTERN = re.compile(r"^\[.+\]\(.+\)$")
 
 
@@ -89,6 +89,7 @@ def chunk_markdown_lines(
     header_transform: Callable[[str], str] | None = None,
     with_headings: bool = False,
     heading_clean: Callable[[str], str] | None = None,
+    fences: type[FenceTracker] = ColumnZeroToggle,
 ) -> list[Chunk]:
     """Split an iterable of markdown lines into chunks based on headers.
 
@@ -105,13 +106,15 @@ def chunk_markdown_lines(
             own heading. Keyword search then finds a section by its title.
         heading_clean: Optional function applied to a heading before it goes
             into content with `with_headings`. Metadata keeps the heading as is.
+        fences: How to find code blocks, whose lines are never headings. The
+            repo docs pass `FenceTracker`, which the MDX converter uses too.
     """
     chunks: list[Chunk] = []
     current_chunk_lines: list[str] = []
     current_header = initial_header
     header_path = list(initial_header_path)
     idx = 0
-    in_codeblock = False
+    code = fences()
 
     def flush() -> None:
         nonlocal idx
@@ -139,11 +142,10 @@ def chunk_markdown_lines(
 
     for line in lines:
         stripped = line.rstrip("\n")
+        is_text = code.feed(stripped) == "text"
         match = _HEADER_PATTERN.match(stripped)
 
-        if match is None or in_codeblock or (refentry and current_chunk_lines):
-            if _CODEBLOCK_PATTERN.match(stripped):
-                in_codeblock = not in_codeblock
+        if not is_text or match is None or (refentry and current_chunk_lines):
             current_chunk_lines.append(stripped)
             continue
 

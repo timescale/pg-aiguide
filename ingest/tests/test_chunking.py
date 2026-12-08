@@ -1,6 +1,8 @@
+import pytest
 from ingest.constants import MAX_CHUNK_TOKENS
 from ingest.encoder import ENC
 from ingest.utils.chunking import chunk_markdown_lines, heading_prefixes
+from ingest.utils.fences import FenceTracker
 
 
 def test_content_has_no_headings_by_default():
@@ -90,3 +92,69 @@ def test_a_refentry_page_has_one_section():
     )
     assert [c.header_path for c in chunks] == [["CREATE TABLE"]]
     assert "## Description" in chunks[0].content
+
+
+def headers(lines: list[str], **kwargs) -> list[list[str]]:
+    chunks = chunk_markdown_lines(
+        lines, initial_header="Page", initial_header_path=["Page"], **kwargs
+    )
+    return [c.header_path for c in chunks]
+
+
+# The shape of src/partials/_devops-rest-api-get-started.mdx:54-58 in the
+# Tiger docs: a fence at column 0 that closes one space in.
+MIXED_INDENT_FENCE = [
+    "## Call the API",
+    SECTION_BODY,
+    "```bash",
+    'curl -X GET "${API_BASE_URL}/projects"',
+    " ```",
+    SECTION_BODY,
+    "## Security best practices",
+    SECTION_BODY,
+]
+
+
+def test_repo_fences_close_at_any_indent():
+    assert headers(MIXED_INDENT_FENCE, fences=FenceTracker) == [
+        ["Page", "Call the API"],
+        ["Page", "Security best practices"],
+    ]
+
+
+@pytest.mark.parametrize("fence", ["~~~", "````"])
+def test_repo_fences_know_tildes_and_longer_fences(fence: str):
+    lines = [
+        "## Example",
+        SECTION_BODY,
+        f"{fence}md",
+        "```",
+        "# Extract service_id from the JSON response",
+        "```",
+        fence,
+        "## Next",
+        SECTION_BODY,
+    ]
+    assert headers(lines, fences=FenceTracker) == [
+        ["Page", "Example"],
+        ["Page", "Next"],
+    ]
+
+
+def test_legacy_fences_keep_the_column_zero_toggle():
+    # PostGIS markdown (postgis_installation.html) has a fence after a list
+    # marker, then indented fences. The legacy rule keeps the headings.
+    lines = [
+        "## Load",
+        "13. ```",
+        "    psql -c 'SELECT 1'",
+        "    ```",
+        "14. Run the script.",
+        "",
+        "    ```",
+        "    sh ma_load.sh",
+        "    ```",
+        "### Next",
+        SECTION_BODY,
+    ]
+    assert headers(lines) == [["Page", "Load"], ["Page", "Load", "Next"]]

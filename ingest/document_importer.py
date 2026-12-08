@@ -263,6 +263,7 @@ class DocumentImporter(ABC):
                 header_transform=source.header_transform,
                 with_headings=source.with_headings,
                 heading_clean=source.heading_clean,
+                fences=source.fences,
             )
             self.insert_page(conn, source.page)
             for chunk in chunks:
