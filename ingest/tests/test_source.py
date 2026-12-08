@@ -197,3 +197,25 @@ def test_a_missing_partial_stops_the_importer_before_any_query(
     with pytest.raises(ConversionError, match=r"_gone\.mdx not found"):
         MarkdownRepoImporter(source, tmp_path).run(Conn())  # type: ignore[arg-type]
     assert calls == []
+
+
+def test_a_draft_after_a_byte_order_mark_is_skipped(
+    source: RepoDocsSource, tmp_path: Path
+):
+    content = tmp_path / "site" / "content"
+    content.mkdir(parents=True)
+    (content / "a.mdx").write_text("---\ntitle: Fine\n---\n\nPublished.")
+    (content / "b.mdx").write_text(
+        "\ufeff---\ntitle: Secret\ndraft: true\n---\n\nSecret plans."
+    )
+    assert [p.title for p in read_pages(source, tmp_path)] == ["Fine"]
+
+
+def test_a_draft_without_a_closing_frontmatter_line_stops_the_run(
+    source: RepoDocsSource, tmp_path: Path
+):
+    content = tmp_path / "site" / "content"
+    content.mkdir(parents=True)
+    (content / "b.mdx").write_text("---\ntitle: Secret\ndraft: true\n\nSecret plans.")
+    with pytest.raises(ConversionError, match=r"b\.mdx: .*no closing ---"):
+        list(read_pages(source, tmp_path))

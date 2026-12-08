@@ -46,7 +46,9 @@ _MASK_OPEN = ""
 _MASK_CLOSE = ""
 _STEP_MARK = ""
 
-_FRONTMATTER = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.DOTALL)
+_FRONTMATTER_OPEN = re.compile(r"\A---[ \t\r]*(?:\n|\Z)")
+_FRONTMATTER_CLOSE = re.compile(r"^---[ \t\r]*(?:\n|\Z)", re.MULTILINE)
+_BYTE_ORDER_MARK = "\ufeff"
 _ATTR_TEMPLATE = re.compile(r"=\{`((?:[^`\\]|\\.)*)`\}")
 _INLINE_CODE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 _MASK = re.compile(rf"{_MASK_OPEN}(\d+){_MASK_CLOSE}")
@@ -139,26 +141,31 @@ class ConversionError(ValueError):
 def split_frontmatter(text: str, path: Path | None = None) -> tuple[dict, str]:
     """Return the parsed YAML frontmatter and the text after it.
 
-    Frontmatter that is not a YAML mapping raises `ConversionError`. Parsing
-    around it would lose settings such as `draft: true`.
+    A leading byte order mark is dropped. Frontmatter that is not closed, or
+    is not a YAML mapping, raises `ConversionError`. Parsing around it would
+    lose settings such as `draft: true`.
 
     Args:
         text: The file's content.
         path: The file, which an error names.
     """
-    match = _FRONTMATTER.match(text)
-    if not match:
+    text = text.removeprefix(_BYTE_ORDER_MARK)
+    opened = _FRONTMATTER_OPEN.match(text)
+    if not opened:
         return {}, text
     name = path or "page"
+    closed = _FRONTMATTER_CLOSE.search(text, opened.end())
+    if not closed:
+        raise ConversionError(f"{name}: frontmatter has no closing --- line")
     try:
-        data = yaml.safe_load(match.group(1))
+        data = yaml.safe_load(text[opened.end() : closed.start()])
     except yaml.YAMLError as e:
         raise ConversionError(f"{name}: invalid frontmatter: {e}") from e
     if data is None:
         data = {}
     if not isinstance(data, dict):
         raise ConversionError(f"{name}: frontmatter is not a mapping of keys")
-    return data, text[match.end() :]
+    return data, text[closed.end() :]
 
 
 # --------------------------------------------------------------------------- #

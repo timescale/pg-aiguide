@@ -368,3 +368,21 @@ def test_prose_that_starts_like_a_named_import_is_kept():
 def test_inline_code_at_the_start_of_a_line_is_not_a_fence():
     text = "```foo``` is a code span.\n\n## After"
     assert markdown(text) == "```foo``` is a code span.\n\n## After (#after)"
+
+
+def test_an_empty_frontmatter_block_is_removed():
+    assert split_frontmatter("---\n---\nBody") == ({}, "Body")
+    assert split_frontmatter("---\n---") == ({}, "")
+
+
+def test_a_byte_order_mark_before_the_frontmatter_is_ignored():
+    assert split_frontmatter("\ufeff---\ntitle: A\n---\nBody") == (
+        {"title": "A"},
+        "Body",
+    )
+    assert split_frontmatter("\ufeffBody") == ({}, "Body")
+
+
+def test_frontmatter_without_a_closing_line_names_the_file():
+    with pytest.raises(ConversionError, match=r"/repo/page\.mdx: .*no closing ---"):
+        markdown("---\ntitle: A\ndraft: true\n\nBody\n")
