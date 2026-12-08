@@ -852,3 +852,70 @@ def test_a_page_has_no_props(tmp_path: Path):
     assert convert(text, page, tmp_path, MdxOptions()).markdown == "A C."
     with pytest.raises(ConversionError, match=r"page\.mdx: .*props\.x\.y"):
         convert("{props.x.y}", page, tmp_path, MdxOptions())
+
+
+# Partial props: parser forms and truthiness.
+
+
+def props_markdown(tmp_path: Path, partial: str, tag: str, **options) -> str:
+    page = write_partials(tmp_path, {"_part.mdx": partial})
+    text = f'import Part from "./_part.mdx";\n\n{tag}'
+    return convert(text, page, tmp_path, MdxOptions(**options)).markdown
+
+
+@pytest.mark.parametrize(
+    ("partial", "tag", "expected"),
+    [
+        ("{(props.a) && (<>A</>)}.", "<Part a />", "A."),
+        ("{!!props.a ? 'yes' : 'no'}", '<Part a="x" />', "yes"),
+        ("{!!props.a ? 'yes' : 'no'}", "<Part />", "no"),
+        ("{props.a ? 'A' : props.b ? 'B' : 'C'}", "<Part b />", "B"),
+        ("{props.a ? 'A' : props.b ? 'B' : 'C'}", "<Part />", "C"),
+        ("[{props.n && <>A</>}]", "<Part n={0} />", "[0]"),
+        ("[{props.n ?? 5}]", "<Part n={0} />", "[0]"),
+        ("[{props.s && <>A</>}]", '<Part s="" />', "[]"),
+        ("[{props.s ?? 'd'}]", '<Part s="" />', "[]"),
+        ("[{props.x ?? 'd'}]", "<Part x={null} />", "[d]"),
+        ("[{props.x ?? 'd'}]", "<Part x={undefined} />", "[d]"),
+        (
+            "A{props.a && <> B</>}.\r\nNext {props.b}.\r\n",
+            '<Part a b="c" />',
+            "A B.\nNext c.",
+        ),
+    ],
+)
+def test_props_expression_forms(tmp_path: Path, partial: str, tag: str, expected: str):
+    assert props_markdown(tmp_path, partial, tag) == expected
+
+
+def test_a_variable_passed_as_a_prop_is_forwarded(tmp_path: Path):
+    page = write_partials(
+        tmp_path,
+        {
+            "_outer.mdx": 'import Q from "./_q.mdx";\n\n<Q t={props.t} />',
+            "_q.mdx": "Runs on {props.t}.",
+        },
+    )
+    text = 'import Outer from "./_outer.mdx";\n\n<Outer t={C.PG} />'
+    options = MdxOptions(variables={"{C.PG}": "Postgres"})
+    assert convert(text, page, tmp_path, options).markdown == "Runs on Postgres."
+
+
+def test_two_uses_on_a_line_get_their_own_props(tmp_path: Path):
+    assert props_markdown(
+        tmp_path, "[{props.x}]", '<Part x="1" /> and <Part x="2" />'
+    ) == ("[1] and [2]")
+
+
+def test_an_attribute_value_takes_the_quote_it_does_not_hold(tmp_path: Path):
+    partial = "<a title={props.t}>x</a>"
+    assert props_markdown(tmp_path, partial, "<Part t={'say \"hi\"'} />") == (
+        "<a title='say \"hi\"'>x</a>"
+    )
+    with pytest.raises(ConversionError, match="both quote characters"):
+        props_markdown(tmp_path, partial, "<Part t={'it\\'s \"x\"'} />")
+
+
+def test_an_unreadable_expression_in_a_branch_not_kept_still_stops(tmp_path: Path):
+    with pytest.raises(ConversionError, match="cannot read"):
+        props_markdown(tmp_path, "{props.a ? <>A</> : <>{props.b.c}</>}", "<Part a />")
