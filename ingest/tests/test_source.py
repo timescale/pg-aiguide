@@ -219,3 +219,21 @@ def test_a_draft_without_a_closing_frontmatter_line_stops_the_run(
     (content / "b.mdx").write_text("---\ntitle: Secret\ndraft: true\n\nSecret plans.")
     with pytest.raises(ConversionError, match=r"b\.mdx: .*no closing ---"):
         list(read_pages(source, tmp_path))
+
+
+def test_a_draft_is_skipped_before_its_partials_are_read(
+    source: RepoDocsSource, tmp_path: Path
+):
+    content = tmp_path / "site" / "content"
+    content.mkdir(parents=True)
+    (content / "a.mdx").write_text("---\ntitle: Fine\n---\n\nPublished.")
+    (content / "b.mdx").write_text(
+        "---\ntitle: Later\ndraft: true\n---\n\n<include>./_not_yet.mdx</include>\n"
+    )
+    assert [p.title for p in read_pages(source, tmp_path)] == ["Fine"]
+    # The same page, once published, needs the partial.
+    (content / "b.mdx").write_text(
+        "---\ntitle: Later\n---\n\n<include>./_not_yet.mdx</include>\n"
+    )
+    with pytest.raises(ConversionError, match=r"_not_yet\.mdx not found"):
+        list(read_pages(source, tmp_path))

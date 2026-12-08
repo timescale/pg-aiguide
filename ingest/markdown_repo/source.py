@@ -10,8 +10,9 @@ from ingest.markdown_repo.mdx import (
     ComponentHandler,
     Document,
     MdxOptions,
-    convert_file,
+    convert,
     route_of,
+    split_frontmatter,
 )
 
 
@@ -113,9 +114,13 @@ def read_pages(source: RepoDocsSource, checkout: Path) -> Iterator[RepoPage]:
         relative = PurePosixPath(path.relative_to(content).as_posix())
         if not path.is_file() or not _is_page(relative, source):
             continue
-        document = convert_file(path, checkout, options)
-        if document.frontmatter.get("draft") is True:
+        # A draft is skipped before it is converted: it can use a partial
+        # that is not written yet.
+        text = path.read_text(encoding="utf-8")
+        frontmatter, _ = split_frontmatter(text, path)
+        if frontmatter.get("draft") is True:
             continue
+        document = convert(text, path, checkout, options)
 
         title = document.title or relative.stem
         markdown = document.markdown
