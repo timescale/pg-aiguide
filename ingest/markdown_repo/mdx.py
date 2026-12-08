@@ -52,6 +52,8 @@ _MAX_INCLUDE_DEPTH = 8
 _MASK_OPEN = ""
 _MASK_CLOSE = ""
 _STEP_MARK = ""
+# An escaped `\$` in a template string, which is text, not interpolation.
+_DOLLAR_MARK = ""
 
 _FRONTMATTER_OPEN = re.compile(r"\A---[ \t\r]*(?:\n|\Z)")
 _FRONTMATTER_CLOSE = re.compile(r"^---[ \t\r]*(?:\n|\Z)", re.MULTILINE)
@@ -214,7 +216,8 @@ class _CodeMask:
     def _hold_template(self, match: re.Match[str]) -> str:
         # title={`a \`b\` ${c}`} is text with backticks in it, not code. It
         # is held so its backticks do not pair up with others on the line.
-        text = re.sub(r"\\(.)", r"\1", match.group(1))
+        text = match.group(1).replace("\\$", _DOLLAR_MARK)
+        text = re.sub(r"\\(.)", r"\1", text)
         return f"={{{self._hold(text, is_code=False)}}}"
 
     def mask(self, text: str) -> str:
@@ -511,8 +514,21 @@ _JS_WORDS: dict[str, PropValue] = {
     "null": None,
     "undefined": None,
 }
-_JS_ESCAPE = re.compile(r"\\(u\{[0-9A-Fa-f]+\}|u[0-9A-Fa-f]{4}|.)", re.DOTALL)
-_JS_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"'}
+_JS_ESCAPE = re.compile(
+    r"\\(u\{[0-9A-Fa-f]+\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|.)", re.DOTALL
+)
+_JS_ESCAPES = {
+    **{c: c for c in "\\'\"`/"},
+    "n": "\n",
+    "t": "\t",
+    "r": "\r",
+    "b": "\b",
+    "f": "\f",
+    "v": "\v",
+    "0": "\0",
+}
+# A string literal, without reading its escapes.
+_JS_STRING = re.compile(r"""\"(?:[^"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'""")
 _JSX_OPEN = re.compile(r"<([A-Za-z][\w.:-]*)?")
 _JSX_CLOSE = re.compile(r"</\s*([A-Za-z][\w.:-]*)?\s*>")
 
@@ -522,8 +538,8 @@ def _js_string(body: str) -> str:
 
     def one(match: re.Match[str]) -> str:
         escape = match.group(1)
-        if escape.startswith("u") and len(escape) > 1:
-            code = int(escape.strip("u{}"), 16)
+        if escape[0] in "ux" and len(escape) > 1:
+            code = int(escape.strip("ux{}"), 16)
             if code <= 0x10FFFF:
                 return chr(code)
         elif escape in _JS_ESCAPES:
@@ -800,7 +816,8 @@ def _as_attribute(name: str, value: Value, kind: str) -> str:
     if isinstance(value, bool):
         return name if value else f"{name}={{false}}"
     if isinstance(value, (int, float)):
-        if kind == "html":
+        if kind in ("html", "component"):
+            # Rendered as text.
             return f'{name}="{_number(value)}"'
         return f"{name}={{{_number(value)}}}"
     quote = '"' if '"' not in value else "'"
@@ -835,7 +852,7 @@ def _expression_in_text(
         region = text[start : None if paragraph_end < 0 else paragraph_end]
     else:
         region = text[start:end]
-        if _js_literal(region[1:-1].strip())[0]:
+        if _JS_STRING.fullmatch(region[1:-1].strip()):
             # A string, such as {"props are text"}.
             return text, end
     if _MENTIONS_PROPS.search(region):
@@ -883,9 +900,13 @@ def _expressions_in_tag(
         kind = "partial"
     elif tag.name[0].islower():
         kind = "html"
-    elif handlers.get(tag.name, _nothing) is _nothing:
-        # No handler keeps the children only; `_nothing` keeps nothing.
+    elif handlers.get(tag.name) is _nothing:
         kind = "dropped"
+    elif tag.name not in handlers:
+        # A component without a handler keeps its children and drops its
+        # attributes, so a prop it is passed, such as the condition of
+        # <Show when={props.cloud}>, would be ignored without a word.
+        kind = "unhandled"
     else:
         kind = "component"
     end = tag.end
@@ -893,11 +914,13 @@ def _expressions_in_tag(
         raw = text[value_start:value_end]
         if not raw.startswith("{") or not _MENTIONS_PROPS.search(raw):
             continue
-        if _js_literal(raw[1:-1].strip())[0]:
+        if _JS_STRING.fullmatch(raw[1:-1].strip()):
             # A string, such as {"see props.x"}.
             continue
         if not _PROPS_START.match(text, value_start):
             raise _Unreadable(f"props inside the value of {name}")
+        if kind == "unhandled":
+            raise _Unreadable(f"props passed to <{tag.name}>, which has no handler")
         value = _PropsExpression(text, value_start + 1, props).read()
         attribute = _as_attribute(name, value, kind)
         cut = name_start
@@ -1187,12 +1210,12 @@ def _read_attr_value(text: str, pos: int) -> tuple[str | None, int]:
         return inner, end
     if re.fullmatch(r"`[^`$]*`", inner):
         return inner[1:-1], end
-    try:
-        is_literal, value = _js_literal(inner)
-    except _Unreadable:
-        is_literal, value = False, None
-    if is_literal and isinstance(value, str):
-        return value, end
+    if _JS_STRING.fullmatch(inner):
+        try:
+            return _js_string(inner[1:-1]), end
+        except _Unreadable:
+            # As written, as before strings were decoded.
+            return inner[1:-1], end
     # An expression keeps its braces, so a variable in it, such as {C.PG},
     # is replaced with the rest of the text.
     return f"{{{inner}}}", end
@@ -1475,7 +1498,7 @@ def convert(text: str, page: Path, root: Path, options: MdxOptions) -> Document:
                 f"{page}: cannot publish the template string {held[:120]!r}: "
                 "it interpolates a value that is not known"
             )
-        return text
+        return text.replace(_DOLLAR_MARK, "$")
 
     body = mask.unmask(
         body,

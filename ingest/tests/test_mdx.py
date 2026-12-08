@@ -1031,7 +1031,7 @@ def test_quoted_and_braced_attribute_values(tmp_path: Path, tag: str, expected: 
 
 def test_an_unsupported_string_escape_stops_the_run(tmp_path: Path):
     with pytest.raises(ConversionError):
-        props_markdown(tmp_path, "[{props.x}]", '<Part x={"\\x41"} />')
+        props_markdown(tmp_path, "[{props.x}]", '<Part x={"\\q"} />')
 
 
 def test_an_escaped_backslash_closes_a_string_in_a_branch(tmp_path: Path):
@@ -1076,17 +1076,18 @@ def test_an_unknown_prop_value_cannot_reach_a_rendered_attribute(
         props_markdown(tmp_path, partial, "<Part x={getTitle()} />")
 
 
-def test_an_unknown_prop_value_can_reach_a_component_without_a_handler(
+def test_an_unknown_prop_value_cannot_reach_a_component_without_a_handler(
     tmp_path: Path,
 ):
     partial = "<Widget src={props.x}>Kept text.</Widget>"
-    assert props_markdown(tmp_path, partial, "<Part x={img} />") == "Kept text."
+    with pytest.raises(ConversionError, match="no handler"):
+        props_markdown(tmp_path, partial, "<Part x={img} />")
 
 
 def test_an_unknown_prop_value_with_a_default_stops_the_run(tmp_path: Path):
     with pytest.raises(ConversionError, match="not known"):
         props_markdown(
-            tmp_path, "<Widget src={props.x ?? 'd'}>Kept.</Widget>", "<Part x={f()} />"
+            tmp_path, "<ThemeImage light={props.x ?? 'd'} />", "<Part x={f()} />"
         )
 
 
@@ -1177,3 +1178,70 @@ def test_a_repeated_attribute_is_read_each_time(tmp_path: Path):
     assert props_markdown(tmp_path, partial, '<Part x="/a" />') == (
         '<a href="/a" title="/a" href="/b">a</a>'
     )
+
+
+# Partial props: components without a handler, and escapes.
+
+SHOW = "Before.\n\n<Show when={props.cloud}>\n\nCloud only.\n\n</Show>\n\nAfter."
+
+
+@pytest.mark.parametrize("tag", ["<Part />", "<Part cloud />"])
+@pytest.mark.parametrize(
+    "partial", [SHOW, SHOW.replace("{props.cloud}", "{!props.cloud}")]
+)
+def test_a_prop_passed_to_a_component_without_a_handler_stops_the_run(
+    tmp_path: Path, partial: str, tag: str
+):
+    # The converter cannot know what the component does with it.
+    with pytest.raises(ConversionError, match="<Show>, which has no handler"):
+        props_markdown(tmp_path, partial, tag)
+
+
+def test_a_handler_decides_what_a_prop_does(tmp_path: Path):
+    def show(attrs, inner):
+        return inner.strip() if attrs.get("when") is True else ""
+
+    components = {"Show": show}
+    assert props_markdown(tmp_path, SHOW, "<Part />", components=components) == (
+        "Before.\n\nAfter."
+    )
+    assert props_markdown(tmp_path, SHOW, "<Part cloud />", components=components) == (
+        "Before.\n\nCloud only.\n\nAfter."
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'Match with {"\\d+"} here.',
+        '<pre><code>{"\\q done"}</code></pre>',
+        '{"\\`"} and {"\\d"}',
+    ],
+)
+def test_a_string_with_any_escape_in_a_page_is_text(text: str):
+    assert markdown(text) == text
+
+
+def test_a_component_attribute_with_an_unknown_escape_keeps_its_text():
+    assert markdown('<Card title={"C:\\dir"} href="/c">x</Card>') == (
+        "- [C:\\dir](/c): x"
+    )
+
+
+@pytest.mark.parametrize(
+    ("escape", "decoded"),
+    [("\\x41", "A"), ("\\/", "/"), ("\\`", "`"), ("\\0", "\0")],
+)
+def test_more_string_escapes_are_decoded(tmp_path: Path, escape: str, decoded: str):
+    out = props_markdown(tmp_path, "[{props.x}]", f'<Part x={{"{escape}"}} />')
+    assert out == f"[{decoded}]"
+
+
+def test_an_escaped_template_interpolation_is_text():
+    text = "<Card title={`Set \\${PGHOST} first`} href='/a'>x</Card>"
+    assert markdown(text) == "- [Set ${PGHOST} first](/a): x"
+
+
+def test_a_number_in_a_rendered_component_attribute_is_text(tmp_path: Path):
+    partial = "<Card title={props.n} href='/a'>body</Card>"
+    assert props_markdown(tmp_path, partial, "<Part n={3} />") == "- [3](/a): body"
