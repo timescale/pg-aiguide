@@ -158,3 +158,53 @@ def test_legacy_fences_keep_the_column_zero_toggle():
         SECTION_BODY,
     ]
     assert headers(lines) == [["Page", "Load"], ["Page", "Load", "Next"]]
+
+
+SKIPPED_LEVELS = [
+    "### New",
+    SECTION_BODY,
+    "### Changed",
+    SECTION_BODY,
+    "#### Detail",
+    SECTION_BODY,
+    "## Upgrade notes",
+    SECTION_BODY,
+    "#### Deep",
+    SECTION_BODY,
+    "### Next to deep",
+    SECTION_BODY,
+]
+
+
+def test_repo_headings_nest_by_their_level_not_their_count():
+    # Under the H1 page title, H3 headings are siblings, though no H2 is
+    # between them. The path stays compact: a heading's level in the stored
+    # path is its position, which is how the server reads it.
+    assert headers(SKIPPED_LEVELS, heading_levels=True) == [
+        ["Page", "New"],
+        ["Page", "Changed"],
+        ["Page", "Changed", "Detail"],
+        ["Page", "Upgrade notes"],
+        ["Page", "Upgrade notes", "Deep"],
+        ["Page", "Upgrade notes", "Next to deep"],
+    ]
+
+
+def test_an_h1_in_a_repo_page_replaces_the_title():
+    assert headers(
+        ["# Other", SECTION_BODY, "### Sub", SECTION_BODY], heading_levels=True
+    ) == [
+        ["Other"],
+        ["Other", "Sub"],
+    ]
+
+
+def test_legacy_headings_keep_the_position_rule():
+    assert headers(SKIPPED_LEVELS) == [
+        ["Page", "New"],
+        ["Page", "New", "Changed"],
+        ["Page", "New", "Changed", "Detail"],
+        ["Page", "Upgrade notes"],
+        ["Page", "Upgrade notes", "Deep"],
+        ["Page", "Upgrade notes", "Next to deep"],
+    ]

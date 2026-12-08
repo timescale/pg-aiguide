@@ -90,6 +90,7 @@ def chunk_markdown_lines(
     with_headings: bool = False,
     heading_clean: Callable[[str], str] | None = None,
     fences: type[FenceTracker] = ColumnZeroToggle,
+    heading_levels: bool = False,
 ) -> list[Chunk]:
     """Split an iterable of markdown lines into chunks based on headers.
 
@@ -108,11 +109,19 @@ def chunk_markdown_lines(
             into content with `with_headings`. Metadata keeps the heading as is.
         fences: How to find code blocks, whose lines are never headings. The
             repo docs pass `FenceTracker`, which the MDX converter uses too.
+        heading_levels: If True, a heading's parents are the headings before
+            it with a lower level, so H3 headings with no H2 between them are
+            siblings. The path stays compact, one entry per parent, and the
+            initial path counts as levels 1, 2, …. If False, a heading of
+            level N keeps the first N-1 entries of the path, whatever their
+            level (the Postgres and PostGIS docs).
     """
     chunks: list[Chunk] = []
     current_chunk_lines: list[str] = []
     current_header = initial_header
     header_path = list(initial_header_path)
+    # The level of each entry of header_path, with heading_levels.
+    levels = list(range(1, len(header_path) + 1))
     idx = 0
     code = fences()
 
@@ -158,7 +167,14 @@ def chunk_markdown_lines(
         if header_transform:
             header = header_transform(header)
 
-        header_path = header_path[: depth - 1] + [header]
+        if heading_levels:
+            while levels and levels[-1] >= depth:
+                levels.pop()
+                header_path.pop()
+            header_path = [*header_path, header]
+            levels.append(depth)
+        else:
+            header_path = header_path[: depth - 1] + [header]
         current_header = header
 
     flush()

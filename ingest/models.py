@@ -35,3 +35,4 @@ class PageSource:
     with_headings: bool = False
     heading_clean: Callable[[str], str] | None = None
     fences: type[FenceTracker] = ColumnZeroToggle
+    heading_levels: bool = False

@@ -95,6 +95,7 @@ def test_chunks_carry_their_headings_and_anchors(
         with_headings=install.with_headings,
         heading_clean=install.heading_clean,
         fences=install.fences,
+        heading_levels=install.heading_levels,
     )
 
     assert [c.header_path for c in chunks] == [
@@ -125,6 +126,7 @@ def chunk_page(importer: MarkdownRepoImporter, index: int = 0):
         with_headings=page.with_headings,
         heading_clean=page.heading_clean,
         fences=page.fences,
+        heading_levels=page.heading_levels,
     )
 
 
@@ -237,3 +239,26 @@ def test_a_draft_is_skipped_before_its_partials_are_read(
     )
     with pytest.raises(ConversionError, match=r"_not_yet\.mdx not found"):
         list(read_pages(source, tmp_path))
+
+
+def test_repo_headings_that_skip_a_level_are_siblings(
+    source: RepoDocsSource, tmp_path: Path
+):
+    # The shape of the Enterprise changelog pages: H3 sections under the title.
+    content = tmp_path / "site" / "content"
+    content.mkdir(parents=True)
+    body = "A change that is described in enough words to be kept as a chunk."
+    (content / "2026.11.11-beta.mdx").write_text(
+        "---\ntitle: 2026.11.11-beta\n---\n\n"
+        + "".join(f"### {h}\n\n{body}\n\n" for h in ["New", "Changed", "Fixed"])
+    )
+    importer = MarkdownRepoImporter(source, tmp_path)
+    importer.pages = list(read_pages(source, tmp_path))
+    chunks = chunk_page(importer)
+    assert [c.header_path for c in chunks] == [
+        ["2026.11.11-beta", "New (#new)"],
+        ["2026.11.11-beta", "Changed (#changed)"],
+        ["2026.11.11-beta", "Fixed (#fixed)"],
+    ]
+    # The breadcrumb of a section is the page, not the section before it.
+    assert chunks[2].content.startswith("# 2026.11.11-beta\n\n## Fixed\n\n")

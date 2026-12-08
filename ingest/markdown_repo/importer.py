@@ -63,6 +63,7 @@ class MarkdownRepoImporter(DocumentImporter):
                 with_headings=True,
                 heading_clean=clean_heading,
                 fences=FenceTracker,
+                heading_levels=True,
             )
 
     def embed(self, content: str) -> list[float] | str | None:
