@@ -341,19 +341,22 @@ _CONTINUES = re.compile(r"^[ \t]*(?:\?|:(?!:)|\.[A-Za-z_$]|&&|\|\|)")
 def _export_end(lines: list[str], start: int) -> int:
     """The index of the last line of the export that starts at `start`."""
     depth, state = 0, ""
+    # The last code of the statement, so a line of comment does not decide
+    # whether it goes on.
+    tail = ""
     for i in range(start, len(lines)):
         line = lines[i]
         if not line.strip() and depth <= 0 and not state:
             return i
         depth, state, code = _scan_code(line, depth, state)
-        code = code.strip()
-        if depth > 0 or state or (i > start and not code):
-            # Inside brackets, a string or a comment, or a line of comment.
+        tail = code.strip() or tail
+        if depth > 0 or state:
+            # Inside brackets, a string or a comment.
             continue
-        if code.endswith(";"):
+        if tail.endswith(";"):
             return i
         following = lines[i + 1] if i + 1 < len(lines) else ""
-        if not code.endswith(_CONTINUED) and not _CONTINUES.match(following):
+        if not tail.endswith(_CONTINUED) and not _CONTINUES.match(following):
             return i
     # The brackets never balance: end at the next blank line.
     return next(

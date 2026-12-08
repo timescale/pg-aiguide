@@ -509,3 +509,29 @@ def test_a_fence_in_a_comment_is_part_of_the_comment(tmp_path: Path):
     assert convert(text, page, tmp_path, MdxOptions()).markdown == (
         f"Intro.\n\n{COMMENTED_FENCE_OUTPUT}\n\n## Last (#last)\n\nEnd."
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "export const meta = 1; /* several\nlines */\n## Keep this heading\n\nBody.",
+            "## Keep this heading (#keep-this-heading)\n\nBody.",
+        ),
+        (
+            "export const meta = {\n  a: 1,\n}; /* one\n  two\n*/\nKept text.",
+            "Kept text.",
+        ),
+        # A comment inside a statement that is not complete still continues it.
+        ("export const a = /* the\nanswer */\n  42;\nText.", "Text."),
+    ],
+)
+def test_a_trailing_block_comment_ends_with_its_export(text: str, expected: str):
+    assert markdown(text) == expected
+
+
+def test_an_import_after_an_export_with_a_trailing_comment_is_read(tmp_path: Path):
+    (tmp_path / "_p.mdx").write_text("Partial text.")
+    text = 'export const a = 1; /* a\nnote */\nimport P from "./_p.mdx";\n\n<P />'
+    page = tmp_path / "page.mdx"
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == "Partial text."
