@@ -550,3 +550,62 @@ def test_text_after_a_partial_that_ends_with_a_fence_goes_on_the_next_line(
         "- Item\n\n  ```sql\n  SELECT 1;\n  ```\n  , and more.\n\n"
         "## Next (#next)\n\nText."
     )
+
+
+# Partial props. Characterization: what inlining a partial does today, which
+# passing props must keep.
+
+
+def test_a_partial_with_attributes_is_inlined_wherever_it_is_used(tmp_path: Path):
+    page = write_partials(tmp_path, {"_part.mdx": "Shared text for {C.PG}."})
+    text = (
+        'import Part from "./_part.mdx";\n\n<Part kind="a" />\n\n'
+        "- Item\n\n  <Part flag count={3} />\n\nEnd <Part/>"
+    )
+    options = MdxOptions(variables={"{C.PG}": "PostgreSQL"})
+    assert convert(text, page, tmp_path, options).markdown == (
+        "Shared text for PostgreSQL.\n\n- Item\n\n  Shared text for PostgreSQL.\n\n"
+        "End Shared text for PostgreSQL."
+    )
+
+
+def test_an_image_with_prop_attributes_is_dropped_with_its_tag(tmp_path: Path):
+    page = write_partials(
+        tmp_path,
+        {
+            "_shots.mdx": (
+                "Open the backups.\n\n"
+                "<ThemeImage light={props.retentionScreenshotLight} "
+                'dark={props.retentionScreenshotDark} alt="Backups" />\n\n'
+                "Pick a period."
+            ),
+        },
+    )
+    text = 'import Shots from "./_shots.mdx";\n\n<Shots />'
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == (
+        "Open the backups.\n\nPick a period."
+    )
+
+
+def test_props_in_code_are_left_alone(tmp_path: Path):
+    code = "Use `{props.fluid ? 1 : 2}`.\n\n```jsx\n{props.fluid && <A />}\n```"
+    page = write_partials(tmp_path, {"_code.mdx": code})
+    text = 'import Code from "./_code.mdx";\n\n<Code fluid />'
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == code
+
+
+def test_a_nested_partial_with_attributes_is_inlined(tmp_path: Path):
+    page = write_partials(
+        tmp_path,
+        {
+            "_outer.mdx": (
+                'import Inner from "./_inner.mdx";\n\nOuter.\n\n'
+                "<Inner shot={props.shot} heading />\n"
+            ),
+            "_inner.mdx": "Inner text.",
+        },
+    )
+    text = 'import Outer from "./_outer.mdx";\n\n<Outer shot="a.png" />'
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == (
+        "Outer.\n\nInner text."
+    )
