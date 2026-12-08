@@ -410,3 +410,38 @@ def test_a_partial_in_a_comment_is_not_read(tmp_path: Path, comment: str):
         convert(
             f'import Gone from "./_gone.mdx";\n\n{live}', page, tmp_path, MdxOptions()
         )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Brackets and continuations in comments do not count.
+        (
+            "export const meta = 1; /* ( */\nProse line.\n\nMore.",
+            "Prose line.\n\nMore.",
+        ),
+        ("export const a = {\n  /* } */\n  b: 1,\n};\nText.", "Text."),
+        ("export const a = 1; // note:\nProse line.", "Prose line."),
+        ("export const a = 1 // one, two,\nProse line.", "Prose line."),
+        ("export const a = 1; // +\nProse line.", "Prose line."),
+        ("export const a =\n  // the answer\n  42;\nText.", "Text."),
+        # A line that starts with an operator goes on with the statement.
+        ("export const f = cond\n  ? 1\n  : 2;\nText.", "Text."),
+        ("export const x = list\n  .filter(Boolean)\n  .map(String);\nText.", "Text."),
+        ("export const ok = a\n  && b\n  || c;\nText.", "Text."),
+        # An apostrophe in JSX text is not a string.
+        ("export const X = () => <p>Don't {\n  name\n}</p>;\nText.", "Text."),
+        # Prose that follows an export is kept, whatever it starts with.
+        ("export const a = 1\n:::note\nNoted.\n:::", "**Note:** Noted."),
+        ("export const a = 1\n- an item", "- an item"),
+    ],
+)
+def test_an_export_ends_after_its_comments_and_continuations(text: str, expected: str):
+    assert markdown(text) == expected
+
+
+def test_an_import_after_an_export_with_a_comment_is_read(tmp_path: Path):
+    (tmp_path / "_p.mdx").write_text("Partial text.")
+    text = 'export const a = 1 // one, two,\nimport P from "./_p.mdx";\n\n<P />'
+    page = tmp_path / "page.mdx"
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == "Partial text."

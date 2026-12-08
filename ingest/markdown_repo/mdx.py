@@ -242,46 +242,81 @@ class _CodeMask:
 # --------------------------------------------------------------------------- #
 
 
-def _brackets(line: str, depth: int, quote: str) -> tuple[int, str]:
-    """Count the open brackets of JavaScript code, from the state before `line`.
+def _scan_code(line: str, depth: int, state: str) -> tuple[int, str, str]:
+    """Read one line of JavaScript, from the state the line before left.
 
-    Returns the depth and the quote of a template string still open after the
-    line. Brackets in strings and comments do not count.
+    Args:
+        depth: Open brackets before the line.
+        state: "`" inside a template string, "/*" inside a block comment, or "".
+
+    Returns the depth and state after the line, and its code without the
+    comments. Brackets in strings and comments do not count. A ' or " that
+    does not close on its line is text, such as the apostrophe in JSX text.
     """
+    code: list[str] = []
     i = 0
     while i < len(line):
+        if state == "/*":
+            end = line.find("*/", i)
+            if end < 0:
+                break
+            state, i = "", end + 2
+            code.append(" ")
+            continue
         char = line[i]
-        if quote:
-            if char == "\\":
-                i += 1
-            elif char == quote:
-                quote = ""
-        elif char in "\"'`":
-            quote = char
-        elif line.startswith("//", i):
+        if state == "`":
+            code.append(line[i : i + 2] if char == "\\" else char)
+            if char == "`":
+                state = ""
+            i += 2 if char == "\\" else 1
+            continue
+        if line.startswith("//", i):
             break
+        if line.startswith("/*", i):
+            state, i = "/*", i + 2
+            continue
+        if char == "`":
+            state = "`"
+        elif char in "\"'":
+            close = _STRING_END[char].match(line, i + 1)
+            if close:
+                code.append(line[i : close.end()])
+                i = close.end()
+                continue
         elif char in "([{":
             depth += 1
         elif char in ")]}":
             depth -= 1
+        code.append(char)
         i += 1
-    # Only a template string can go on to the next line.
-    return depth, quote if quote == "`" else ""
+    return depth, state, "".join(code)
 
 
-# A statement whose line ends with one of these goes on to the next line.
-_CONTINUED = ("=", "=>", ",", "+", "-", "?", ":", "&&", "||")
+_STRING_END = {q: re.compile(rf"(?:[^{q}\\]|\\.)*{q}") for q in "\"'"}
+
+# A statement goes on to the next line when its code ends with one of these,
+# or when the next line starts with an operator. A ":::" directive, a list
+# item or a table row after an export is text.
+_CONTINUED = ("=", "=>", ",", "+", "-", "?", ":", "&&", "||", "(", "[", "{")
+_CONTINUES = re.compile(r"^[ \t]*(?:\?|:(?!:)|\.[A-Za-z_$]|&&|\|\|)")
 
 
 def _export_end(lines: list[str], start: int) -> int:
     """The index of the last line of the export that starts at `start`."""
-    depth, quote = 0, ""
+    depth, state = 0, ""
     for i in range(start, len(lines)):
         line = lines[i]
-        if not line.strip() and depth <= 0 and not quote:
+        if not line.strip() and depth <= 0 and not state:
             return i
-        depth, quote = _brackets(line, depth, quote)
-        if depth <= 0 and not quote and not line.rstrip().endswith(_CONTINUED):
+        depth, state, code = _scan_code(line, depth, state)
+        code = code.strip()
+        if depth > 0 or state or (i > start and not code):
+            # Inside brackets, a string or a comment, or a line of comment.
+            continue
+        if code.endswith(";"):
+            return i
+        following = lines[i + 1] if i + 1 < len(lines) else ""
+        if not code.endswith(_CONTINUED) and not _CONTINUES.match(following):
             return i
     # The brackets never balance: end at the next blank line.
     return next(
