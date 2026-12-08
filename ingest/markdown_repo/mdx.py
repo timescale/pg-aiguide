@@ -27,12 +27,15 @@ nothing above changes code.
 A page that would silently lose content raises `ConversionError`: its
 frontmatter is not valid YAML, or a Markdown partial it uses is missing,
 outside the repo, includes itself or nests too deep. So does a `{props…}`
-expression outside the small set above: it is never published as JavaScript.
+expression outside the small set above, props inside any other expression,
+and a prop passed as an expression whose value is needed but not known
+(`x={compute()}`): props are never published as JavaScript.
 """
 
+import json
 import re
 import textwrap
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Container, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -83,6 +86,7 @@ _DIRECTIVE_CLOSE = re.compile(r"^[ \t]*:::+[ \t]*$")
 # All-caps names such as <HOST> are placeholders in prose, not components.
 _TAG_START = re.compile(r"<(/?)([A-Z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)*)(?=[\s/>])")
 _ATTR_NAME = re.compile(r"[A-Za-z_:][\w:.-]*")
+_ATTR_EQUALS = re.compile(r"\s*=\s*")
 
 _HEADING = re.compile(r"^(#{1,6}) (.+?)\s*$")
 _HTML_HEADING = re.compile(
@@ -265,6 +269,13 @@ class _CodeMask:
         last = text.rsplit("\n", 1)[-1]
         held = _MASK.fullmatch(last.strip())
         return bool(held) and "\n" in self._stored[int(held.group(1))][0]
+
+    def held_text(self, text: str) -> Iterator[str]:
+        """The held text, not code, that placeholders in `text` stand for."""
+        for match in _MASK.finditer(text):
+            held, is_code = self._stored[int(match.group(1))]
+            if not is_code:
+                yield held
 
     def unmask(
         self,
@@ -460,16 +471,32 @@ class _Markup:
     source: str
 
 
+@dataclass(frozen=True)
+class _Opaque:
+    """A prop passed as an expression this does not evaluate, such as {img}.
+
+    It can be forwarded to another tag. Its value is only known when it is a
+    configured variable such as {C.PG}; otherwise rendering or testing it
+    raises.
+    """
+
+    source: str
+    known: str | None
+
+
+Value = PropValue | _Markup | _Opaque
+
+
 class _Unreadable(Exception):
     """An expression outside the small set `_PropsExpression` reads."""
 
 
 # An expression that starts with `props`, `!props` or `(props`.
 _PROPS_START = re.compile(r"\{(?=[\s(!]*props\b)")
-# Any use of props left once the expressions are evaluated.
-_PROPS_LEFT = re.compile(r"\bprops\.[A-Za-z_$]|\{[^{}]*\bprops\b[^{}]*\}")
-# The attribute an expression is the value of: ` name=` just before its `{`.
-_PROPS_ATTR = re.compile(r"(\s)([A-Za-z_:][\w:.-]*)=\Z")
+_MENTIONS_PROPS = re.compile(r"\bprops\b")
+_TEMPLATE_PROPS = re.compile(r"\$\{[^}]*\bprops\b")
+_TAG_OR_BRACE = re.compile(r"[{<]")
+_ANY_TAG = re.compile(r"<([A-Za-z][\w.:-]*)(?=[\s/>])")
 _JS_ATOM = re.compile(
     r"""props\.(?P<prop>[A-Za-z_$][\w$]*)
     |"(?P<double>(?:[^"\\\n]|\\.)*)"
@@ -484,15 +511,55 @@ _JS_WORDS: dict[str, PropValue] = {
     "null": None,
     "undefined": None,
 }
-_JS_ESCAPES = {"n": "\n", "t": "\t"}
+_JS_ESCAPE = re.compile(r"\\(u\{[0-9A-Fa-f]+\}|u[0-9A-Fa-f]{4}|.)", re.DOTALL)
+_JS_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"'}
 _JSX_OPEN = re.compile(r"<([A-Za-z][\w.:-]*)?")
 _JSX_CLOSE = re.compile(r"</\s*([A-Za-z][\w.:-]*)?\s*>")
 
 
-def _truthy(value: PropValue | _Markup) -> bool:
+def _js_string(body: str) -> str:
+    """Decode the escapes of a JavaScript string literal's body."""
+
+    def one(match: re.Match[str]) -> str:
+        escape = match.group(1)
+        if escape.startswith("u") and len(escape) > 1:
+            return chr(int(escape.strip("u{}"), 16))
+        if escape in _JS_ESCAPES:
+            return _JS_ESCAPES[escape]
+        raise _Unreadable(f"cannot read the string escape \\{escape}")
+
+    return _JS_ESCAPE.sub(one, body)
+
+
+def _atom_value(atom: re.Match[str], props: Mapping[str, Value]) -> Value:
+    """The value of a `_JS_ATOM` match."""
+    if atom.group("prop"):
+        return props.get(atom.group("prop"))
+    if atom.group("number"):
+        number = atom.group("number")
+        return float(number) if "." in number else int(number)
+    if atom.group("word"):
+        return _JS_WORDS[atom.group("word")]
+    string = atom.group("double")
+    return _js_string(atom.group("single") if string is None else string)
+
+
+def _js_literal(source: str) -> tuple[bool, Value]:
+    """Whether `source` is one string, number or keyword literal, and its value."""
+    atom = _JS_ATOM.fullmatch(source)
+    if atom is None or atom.group("prop"):
+        return False, None
+    return True, _atom_value(atom, {})
+
+
+def _truthy(value: Value) -> bool:
     """JavaScript truthiness."""
     if isinstance(value, _Markup):
         return True
+    if isinstance(value, _Opaque):
+        if value.known is None:
+            raise _Unreadable(f"the value of {value.source} is not known")
+        return value.known != ""
     return value not in (None, False, 0, "")
 
 
@@ -500,19 +567,22 @@ def _number(value: int | float) -> str:
     return str(int(value)) if float(value).is_integer() else str(value)
 
 
-def _brace_end(text: str, pos: int) -> int:
-    """The index after the `}` that closes the expression at `text[pos]`."""
-    if _PROPS_START.match(text, pos):
-        # Read to find its end. Its value is read again once it is kept.
-        expression = _PropsExpression(text, pos + 1, {})
-        expression.read()
-        return expression.pos
+def _matching_brace(text: str, pos: int) -> int | None:
+    """The index after the `}` that closes the `{` at `text[pos]`, if any.
+
+    Braces in JavaScript strings do not count.
+    """
     depth = 0
     string = ""
+    escaped = False
     for i in range(pos, len(text)):
         char = text[i]
         if string:
-            if char == string and text[i - 1] != "\\":
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == string:
                 string = ""
         elif char in "\"'`":
             string = char
@@ -522,7 +592,24 @@ def _brace_end(text: str, pos: int) -> int:
             depth -= 1
             if depth == 0:
                 return i + 1
-    raise _Unreadable("a { is not closed")
+    return None
+
+
+def _brace_end(text: str, pos: int) -> int:
+    """The index after the `}` that closes the expression at `text[pos]`.
+
+    A props expression is read with `_PropsExpression`, so the JSX text of
+    its branches may hold apostrophes.
+    """
+    if _PROPS_START.match(text, pos):
+        # Read only to find its end. Its value is read once it is kept.
+        expression = _PropsExpression(text, pos + 1, {})
+        expression.read()
+        return expression.pos
+    end = _matching_brace(text, pos)
+    if end is None:
+        raise _Unreadable("a { is not closed")
+    return end
 
 
 def _jsx_end(text: str, pos: int) -> int:
@@ -534,34 +621,15 @@ def _jsx_end(text: str, pos: int) -> int:
     if opened is None:
         raise _Unreadable("a < does not start an element")
     name = opened.group(1) or ""
-    i = opened.end()
     if name:
-        while True:
-            while i < len(text) and text[i].isspace():
-                i += 1
-            if text.startswith("/>", i):
-                return i + 2
-            if text.startswith(">", i):
-                i += 1
-                break
-            attr = _ATTR_NAME.match(text, i)
-            if attr is None:
-                raise _Unreadable(f"cannot read the attributes of <{name}>")
-            i = attr.end()
-            if text.startswith("=", i):
-                i += 1
-                quote = text[i : i + 1]
-                if quote == "{":
-                    i = _brace_end(text, i)
-                elif quote in ("'", '"'):
-                    end = text.find(quote, i + 1)
-                    if end < 0:
-                        raise _Unreadable(f"an attribute of <{name}> is not closed")
-                    i = end + 1
-                else:
-                    raise _Unreadable(f"cannot read the attributes of <{name}>")
-    elif text.startswith(">", i):
-        i += 1
+        tag = _read_attrs(text, pos, opened.end(), name, closing=False)
+        if tag is None:
+            raise _Unreadable(f"cannot read the tag <{name}>")
+        if tag.kind == "self":
+            return tag.end
+        i = tag.end
+    elif text.startswith(">", opened.end()):
+        i = opened.end() + 1
     else:
         raise _Unreadable("a < does not start an element")
     while i < len(text):
@@ -590,12 +658,12 @@ class _PropsExpression:
     JavaScript evaluator: a page that needs more fails loudly.
     """
 
-    def __init__(self, text: str, pos: int, props: Mapping[str, PropValue]):
+    def __init__(self, text: str, pos: int, props: Mapping[str, Value]):
         self.text = text
         self.pos = pos
         self.props = props
 
-    def read(self) -> PropValue | _Markup:
+    def read(self) -> Value:
         """The value of the expression; `pos` ends after its closing `}`."""
         value = self._conditional()
         self._expect("}")
@@ -617,7 +685,7 @@ class _PropsExpression:
             found = self.text[self.pos : self.pos + 20].split("\n")[0]
             raise _Unreadable(f"expected {token!r} at {found!r}")
 
-    def _conditional(self) -> PropValue | _Markup:
+    def _conditional(self) -> Value:
         test = self._nullish()
         if not self._take("?"):
             return test
@@ -626,7 +694,7 @@ class _PropsExpression:
         no = self._conditional()
         return yes if _truthy(test) else no
 
-    def _nullish(self) -> PropValue | _Markup:
+    def _nullish(self) -> Value:
         value = self._and()
         while self._take("??"):
             other = self._and()
@@ -634,7 +702,7 @@ class _PropsExpression:
                 value = other
         return value
 
-    def _and(self) -> PropValue | _Markup:
+    def _and(self) -> Value:
         value = self._not()
         while self._take("&&"):
             other = self._not()
@@ -642,13 +710,13 @@ class _PropsExpression:
                 value = other
         return value
 
-    def _not(self) -> PropValue | _Markup:
+    def _not(self) -> Value:
         if self._peek("!") and not self._peek("!="):
             self.pos += 1
             return not _truthy(self._not())
         return self._primary()
 
-    def _primary(self) -> PropValue | _Markup:
+    def _primary(self) -> Value:
         if self._take("("):
             value = self._conditional()
             self._expect(")")
@@ -662,24 +730,19 @@ class _PropsExpression:
             found = self.text[start : start + 20].split("\n")[0]
             raise _Unreadable(f"cannot read {found!r}")
         self.pos = atom.end()
-        if atom.group("prop"):
-            return self.props.get(atom.group("prop"))
-        if atom.group("number"):
-            number = atom.group("number")
-            return float(number) if "." in number else int(number)
-        if atom.group("word"):
-            return _JS_WORDS[atom.group("word")]
-        string = atom.group("double")
-        if string is None:
-            string = atom.group("single")
-        return re.sub(r"\\(.)", lambda m: _JS_ESCAPES.get(m[1], m[1]), string)
+        return _atom_value(atom, self.props)
 
 
-def _as_text(value: PropValue | _Markup) -> str:
+def _as_text(value: Value) -> str:
     """What an expression in text renders: a fragment renders its children."""
     if isinstance(value, _Markup):
         source = value.source
-        return source[2:-3] if source.startswith("<>") else source
+        return source[2 : source.rfind("</")] if source.startswith("<>") else source
+    if isinstance(value, _Opaque):
+        if value.known is None:
+            raise _Unreadable(f"the value of {value.source} is not known")
+        # The variable is replaced with the rest of the text.
+        return value.source
     if value is None or isinstance(value, bool):
         return ""
     if isinstance(value, (int, float)):
@@ -687,79 +750,165 @@ def _as_text(value: PropValue | _Markup) -> str:
     return value
 
 
-def _as_attribute(space: str, name: str, value: PropValue | _Markup) -> str:
-    """An attribute with an expression's value; none for false or undefined."""
+def _as_attribute(name: str, value: Value, kind: str) -> str:
+    """An attribute holding an expression's value, or "" to leave it out.
+
+    Args:
+        kind: "partial" for the tag of a partial, which keeps an explicit
+            false for the props it passes on; "html" for an HTML element,
+            whose value must be known; "component" otherwise.
+    """
     if isinstance(value, _Markup):
         raise _Unreadable(f"markup as the value of {name}")
-    if value is None or value is False:
+    if isinstance(value, _Opaque):
+        if kind != "html":
+            return f"{name}={value.source}"
+        if value.known is None:
+            raise _Unreadable(f"the value of {value.source} is not known")
+        return f'{name}="{value.source}"'
+    if value is None or (value is False and kind != "partial"):
         return ""
-    if value is True:
-        return f"{space}{name}"
+    if isinstance(value, bool):
+        return name if value else f"{name}={{false}}"
     if isinstance(value, (int, float)):
-        return f"{space}{name}={{{_number(value)}}}"
+        return f"{name}={{{_number(value)}}}"
     quote = '"' if '"' not in value else "'"
-    if quote in value:
-        raise _Unreadable(f"the value of {name} holds both quote characters")
-    return f"{space}{name}={quote}{value}{quote}"
+    if quote not in value:
+        return f"{name}={quote}{value}{quote}"
+    if kind == "partial":
+        return f"{name}={{{json.dumps(value, ensure_ascii=False)}}}"
+    raise _Unreadable(f"the value of {name} holds both quote characters")
 
 
-def _apply_props(text: str, props: Mapping[str, PropValue], where: str) -> str:
+def _expression_in_text(
+    text: str, start: int, props: Mapping[str, Value]
+) -> tuple[str, int]:
+    """Evaluate the expression at `text[start]` if it reads props.
+
+    Returns the text and the index to go on from. Any other expression is
+    left as it is, unless it uses props: then the props are part of
+    JavaScript this does not read, and it raises.
+    """
+    if _PROPS_START.match(text, start):
+        expression = _PropsExpression(text, start + 1, props)
+        value = expression.read()
+        rendered = _as_text(value)
+        text = text[:start] + rendered + text[expression.pos :]
+        # A kept branch can hold more expressions. A prop's value is text.
+        return text, start if isinstance(value, _Markup) else start + len(rendered)
+    end = _matching_brace(text, start)
+    if end is None:
+        # Unclosed, or a string that does not close, such as the
+        # apostrophe in JSX text: look as far as the paragraph goes.
+        paragraph_end = text.find("\n\n", start)
+        region = text[start : None if paragraph_end < 0 else paragraph_end]
+    else:
+        region = text[start:end]
+    if _MENTIONS_PROPS.search(region):
+        raise _Unreadable("props inside an expression this does not read")
+    return text, start + 1 if end is None else end
+
+
+def _expressions_in_tag(
+    text: str, start: int, props: Mapping[str, Value], partials: Container[str]
+) -> tuple[str, int]:
+    """Evaluate the props expressions in the attributes of the tag at `start`.
+
+    Returns the text and the index after the tag.
+    """
+    opened = _ANY_TAG.match(text, start)
+    if opened is None:
+        return text, start + 1
+    tag = _read_attrs(text, start, opened.end(), opened.group(1), closing=False)
+    if tag is None:
+        return text, start + 1
+    if tag.name in partials:
+        kind = "partial"
+    else:
+        kind = "html" if tag.name[0].islower() else "component"
+    end = tag.end
+    for name, (name_start, value_start, value_end) in reversed(tag.spans.items()):
+        raw = text[value_start:value_end]
+        if not raw.startswith("{") or not _MENTIONS_PROPS.search(raw):
+            continue
+        if not _PROPS_START.match(text, value_start):
+            raise _Unreadable(f"props inside the value of {name}")
+        value = _PropsExpression(text, value_start + 1, props).read()
+        attribute = _as_attribute(name, value, kind)
+        cut = name_start
+        if not attribute:
+            # Leave the attribute out, with the space before it.
+            while text[cut - 1].isspace():
+                cut -= 1
+        text = text[:cut] + attribute + text[value_end:]
+        end += len(attribute) - (value_end - cut)
+    return text, end
+
+
+def _apply_props(
+    text: str,
+    props: Mapping[str, Value],
+    where: str,
+    mask: "_CodeMask",
+    partials: Container[str] = (),
+) -> str:
     """Replace each `{props…}` expression in masked `text` with its value.
 
     An expression in text becomes the text it renders, and the chosen branch
     of a conditional stays MDX for the steps after this one. An expression
-    as an attribute value (`href={props.x ?? "/a"}`) becomes a plain
-    attribute. An expression this cannot read raises `ConversionError`.
+    as an attribute value in a tag (`href={props.x ?? "/a"}`) becomes a
+    plain attribute. Props inside any other expression, or an expression
+    this cannot read, raise `ConversionError`.
 
     Args:
         where: Names the page, and the partial, in an error.
+        mask: Holds the template attributes of `text`, which are checked.
+        partials: The tag names of the Markdown partials `text` imports.
     """
+    for held in mask.held_text(text):
+        if _TEMPLATE_PROPS.search(held):
+            raise ConversionError(
+                f"{where}: cannot read the expression {held[:120]!r}: "
+                "props in a template string"
+            )
     pos = 0
-    while (found := _PROPS_START.search(text, pos)) is not None:
+    while (found := _TAG_OR_BRACE.search(text, pos)) is not None:
         start = found.start()
-        expression = _PropsExpression(text, start + 1, props)
-        attr = _PROPS_ATTR.search(text, max(0, start - 200), start)
         try:
-            value = expression.read()
-            if attr:
-                start = attr.start()
-                value_text = _as_attribute(attr.group(1), attr.group(2), value)
+            if found.group(0) == "{":
+                text, pos = _expression_in_text(text, start, props)
             else:
-                value_text = _as_text(value)
+                text, pos = _expressions_in_tag(text, start, props, partials)
         except _Unreadable as e:
-            line_end = text.find("\n", found.start())
-            line = text[found.start() : None if line_end < 0 else line_end]
+            line_end = text.find("\n", start)
+            line = text[start : None if line_end < 0 else line_end]
             raise ConversionError(
                 f"{where}: cannot read the expression {line[:120]!r}: {e}"
             ) from e
-        text = text[:start] + value_text + text[expression.pos :]
-        # A kept branch can hold more expressions. A prop's value is not read.
-        pos = start if isinstance(value, _Markup) else start + len(value_text)
-    left = _PROPS_LEFT.search(text)
-    if left:
-        raise ConversionError(
-            f"{where}: cannot read the expression around {left.group(0)[:120]!r}"
-        )
     return text
 
 
-def _prop_value(value: str | bool) -> PropValue:
-    """The prop a partial's tag attribute passes: `flag`, `x="a"`, `x={3}`."""
-    if isinstance(value, bool):
+def _prop_value(raw: str | None, variables: Mapping[str, str]) -> Value:
+    """The prop an attribute of a partial's tag passes.
+
+    Args:
+        raw: The attribute's value as written: `"a"`, `{3}`, `{C.PG}`, or
+            None for a bare attribute (true).
+        variables: The configured variables, whose value is known.
+    """
+    if raw is None:
+        return True
+    if raw[0] in "\"'":
+        return raw[1:-1]
+    inner = raw[1:-1].strip()
+    if _MASK.fullmatch(inner):
+        # A template string, held as text.
+        return inner
+    is_literal, value = _js_literal(inner)
+    if is_literal:
         return value
-    braced = re.fullmatch(r"\{\s*(.*?)\s*\}", value, re.DOTALL)
-    if braced is None:
-        return value
-    inner = braced.group(1)
-    if inner in _JS_WORDS:
-        return _JS_WORDS[inner]
-    if re.fullmatch(r"-?\d+", inner):
-        return int(inner)
-    if re.fullmatch(r"-?\d+\.\d+", inner):
-        return float(inner)
-    # Any other expression stays as written, so a variable such as {C.PG}
-    # is replaced with the rest of the text.
-    return value
+    source = f"{{{inner}}}"
+    return _Opaque(source, variables.get(source))
 
 
 def _inline_partials(
@@ -769,7 +918,7 @@ def _inline_partials(
     options: MdxOptions,
     mask: _CodeMask,
     parents: tuple[Path, ...] = (),
-    props: Mapping[str, PropValue] | None = None,
+    props: Mapping[str, Value] | None = None,
 ) -> str:
     """Strip ESM from masked `text` and inline every partial it uses.
 
@@ -790,9 +939,10 @@ def _inline_partials(
     where = f"{chain[0]}: in partial {page}" if parents else str(chain[0])
     # Before partials are looked for, so only the partials of the branch a
     # conditional keeps are read, with the props the page passes them.
-    text = _apply_props(text, props or {}, where)
+    partials = {n for n, m in imports.items() if m.endswith((".md", ".mdx"))}
+    text = _apply_props(text, props or {}, where, mask, partials)
 
-    def load(module: str, partial_props: Mapping[str, PropValue]) -> str | None:
+    def load(module: str, partial_props: Mapping[str, Value]) -> str | None:
         try:
             target = _resolve_module(module, page, root, options)
         except ConversionError as e:
@@ -856,7 +1006,21 @@ def _inline_partials(
         pieces: list[str] = []
         cursor = 0
         for tag in tags:
-            partial_props = {k: _prop_value(v) for k, v in tag.attrs.items()}
+            try:
+                partial_props = {
+                    attr: _prop_value(
+                        text[value_start:value_end]
+                        if value_end > value_start
+                        else None,
+                        options.variables,
+                    )
+                    for attr, (_, value_start, value_end) in tag.spans.items()
+                }
+            except _Unreadable as e:
+                found = text[tag.start : tag.end][:120]
+                raise ConversionError(
+                    f"{where}: cannot read the tag {found!r}: {e}"
+                ) from e
             content = load(module, partial_props)
             if content is None:
                 # Not Markdown, such as a component.
@@ -883,6 +1047,9 @@ class _Tag:
     name: str
     kind: str  # "open", "close" or "self"
     attrs: Attrs
+    # By attribute: where its name starts, and where its value as written
+    # starts and ends (the same index for a bare attribute).
+    spans: dict[str, tuple[int, int, int]] = field(default_factory=dict)
 
 
 def _read_tag(text: str, match: re.Match[str]) -> _Tag | None:
@@ -901,6 +1068,7 @@ def _read_attrs(
     `pos` is the index after its name. Returns None when it is not a tag.
     """
     attrs: Attrs = {}
+    spans: dict[str, tuple[int, int, int]] = {}
     while pos < len(text):
         char = text[pos]
         if char.isspace():
@@ -908,20 +1076,25 @@ def _read_attrs(
             continue
         if char == ">":
             kind = "close" if closing else "open"
-            return _Tag(start, pos + 1, name, kind, attrs)
+            return _Tag(start, pos + 1, name, kind, attrs, spans)
         if text.startswith("/>", pos):
-            return _Tag(start, pos + 2, name, "self", attrs)
+            return _Tag(start, pos + 2, name, "self", attrs, spans)
         attr = _ATTR_NAME.match(text, pos)
         if attr is None or closing:
             return None
         pos = attr.end()
-        if pos < len(text) and text[pos] == "=":
-            value, pos = _read_attr_value(text, pos + 1)
+        # JSX allows spaces around the "=".
+        equals = _ATTR_EQUALS.match(text, pos)
+        if equals:
+            value, end = _read_attr_value(text, equals.end())
             if value is None:
                 return None
             attrs[attr.group(0)] = value
+            spans[attr.group(0)] = (attr.start(), equals.end(), end)
+            pos = end
         else:
             attrs[attr.group(0)] = True
+            spans[attr.group(0)] = (attr.start(), pos, pos)
     return None
 
 
@@ -934,29 +1107,24 @@ def _read_attr_value(text: str, pos: int) -> tuple[str | None, int]:
         return (None, pos) if end < 0 else (text[pos + 1 : end], end + 1)
     if quote != "{":
         return None, pos
-    depth = 0
-    string = ""
-    for i in range(pos, len(text)):
-        char = text[i]
-        if string:
-            if char == string and text[i - 1] != "\\":
-                string = ""
-        elif char in "\"'`":
-            string = char
-        elif char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                inner = text[pos + 1 : i].strip()
-                if len(inner) >= 2 and inner[0] == inner[-1] and inner[0] in "\"'`":
-                    return inner[1:-1], i + 1
-                if _MASK.fullmatch(inner):
-                    return inner, i + 1
-                # An expression keeps its braces, so a variable in it, such
-                # as {C.PG}, is replaced with the rest of the text.
-                return f"{{{inner}}}", i + 1
-    return None, pos
+    try:
+        end = _brace_end(text, pos)
+    except _Unreadable:
+        return None, pos
+    inner = text[pos + 1 : end - 1].strip()
+    if _MASK.fullmatch(inner):
+        return inner, end
+    if re.fullmatch(r"`[^`$]*`", inner):
+        return inner[1:-1], end
+    try:
+        is_literal, value = _js_literal(inner)
+    except _Unreadable:
+        is_literal, value = False, None
+    if is_literal and isinstance(value, str):
+        return value, end
+    # An expression keeps its braces, so a variable in it, such as {C.PG},
+    # is replaced with the rest of the text.
+    return f"{{{inner}}}", end
 
 
 def _dedent(text: str) -> str:

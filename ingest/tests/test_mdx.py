@@ -919,3 +919,141 @@ def test_an_attribute_value_takes_the_quote_it_does_not_hold(tmp_path: Path):
 def test_an_unreadable_expression_in_a_branch_not_kept_still_stops(tmp_path: Path):
     with pytest.raises(ConversionError, match="cannot read"):
         props_markdown(tmp_path, "{props.a ? <>A</> : <>{props.b.c}</>}", "<Part a />")
+
+
+# Partial props: review fixes.
+
+
+def test_an_explicit_false_is_forwarded_as_false(tmp_path: Path):
+    page = write_partials(
+        tmp_path,
+        {
+            "_outer.mdx": (
+                'import Inner from "./_inner.mdx";\n\n'
+                '<Inner x={props.x} />\n\n<a hidden={props.x} href="/a">a</a>'
+            ),
+            "_inner.mdx": "[{props.x ?? 'fallback'}]",
+        },
+    )
+    text = 'import Outer from "./_outer.mdx";\n\n<Outer x={false} />'
+    # A false HTML attribute is left out of the final tag.
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == (
+        '[]\n\n<a href="/a">a</a>'
+    )
+
+
+@pytest.mark.parametrize(
+    "partial",
+    [
+        "<Card title={`Hello ${props.name}`}>Body</Card>",
+        "<a href={`/p/${props.name}`}>link</a>",
+        "{things.map(() => <p>{props.name}</p>)}",
+        "{flag ? <>A {props.name}</> : <>B</>}",
+        "{flag ? <p>it's {props.name}</p> : null}",
+    ],
+)
+def test_props_in_an_expression_that_cannot_be_read_stop_the_run(
+    tmp_path: Path, partial: str
+):
+    with pytest.raises(ConversionError, match="cannot read"):
+        props_markdown(tmp_path, partial, '<Part name="x" />')
+
+
+@pytest.mark.parametrize(
+    ("partial", "tag"),
+    [
+        ("Value: {props.x}", "<Part x={compute()} />"),
+        ("Value: {props.x}", "<Part x={someVar} />"),
+        ("{props.x && <>shown</>}", "<Part x={!true} />"),
+        ("{props.x ? 'a' : 'b'}", "<Part x={isFluid} />"),
+        ("<a href={props.x}>a</a>", "<Part x={someVar} />"),
+    ],
+)
+def test_a_prop_whose_value_is_not_known_stops_the_run(
+    tmp_path: Path, partial: str, tag: str
+):
+    with pytest.raises(ConversionError, match="not known"):
+        props_markdown(tmp_path, partial, tag)
+
+
+def test_an_unknown_prop_value_can_be_forwarded_to_a_component(tmp_path: Path):
+    partial = "Before.\n\n<ThemeImage light={props.shot} alt='x' />\n\nAfter."
+    assert props_markdown(tmp_path, partial, "<Part shot={imgShot} />") == (
+        "Before.\n\nAfter."
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Visit props.example.com today.",
+        "The component reads props.children.",
+    ],
+)
+def test_props_in_prose_are_text(text: str):
+    assert markdown(text) == text
+
+
+def test_a_prop_value_that_mentions_props_is_text(tmp_path: Path):
+    assert props_markdown(tmp_path, "{props.note}", '<Part note="see props.x" />') == (
+        "see props.x"
+    )
+
+
+def test_an_expression_after_an_equals_sign_in_prose_is_text(tmp_path: Path):
+    assert props_markdown(tmp_path, "Set key={props.x} now.", '<Part x="v" />') == (
+        "Set key=v now."
+    )
+    assert props_markdown(tmp_path, "Set key={props.x} now.", "<Part />") == (
+        "Set key= now."
+    )
+
+
+def test_spaces_around_an_attribute_equals_sign(tmp_path: Path):
+    partial = '<a href = {props.x ?? "/a b"}>a</a>'
+    assert props_markdown(tmp_path, partial, "<Part />") == '<a href="/a b">a</a>'
+    assert props_markdown(tmp_path, "[{props.x}]", '<Part x = "v" />') == "[v]"
+
+
+@pytest.mark.parametrize(
+    ("tag", "expected"),
+    [
+        ('<Part x="{false}" />', "[{false}]"),
+        ('<Part x="{3}" />', "[{3}]"),
+        ('<Part x={"a\\"b"} />', '[a"b]'),
+        ("<Part x={'a\\\\'} />", "[a\\]"),
+        ('<Part x={"\\u00e9t\\u00e9"} />', "[été]"),
+    ],
+)
+def test_quoted_and_braced_attribute_values(tmp_path: Path, tag: str, expected: str):
+    assert props_markdown(tmp_path, "[{props.x}]", tag) == expected
+
+
+def test_an_unsupported_string_escape_stops_the_run(tmp_path: Path):
+    with pytest.raises(ConversionError):
+        props_markdown(tmp_path, "[{props.x}]", '<Part x={"\\x41"} />')
+
+
+def test_an_escaped_backslash_closes_a_string_in_a_branch(tmp_path: Path):
+    partial = '{props.a && <Card title={"\\\\"} href="/c">Body</Card>}'
+    assert props_markdown(tmp_path, partial, "<Part a />") == "- [\\](/c): Body"
+
+
+def test_a_component_attribute_string_is_decoded():
+    assert markdown('<Card title={"a\\"b"} href="/c">Body</Card>') == (
+        '- [a"b](/c): Body'
+    )
+
+
+def test_a_fragment_closed_with_a_space(tmp_path: Path):
+    assert props_markdown(tmp_path, "{props.a && <>A</ >}.", "<Part a />") == "A."
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Code spans are masked one line at a time. Masking them across lines "
+    "changes 5 real pages, where a stray backtick pairs with one lines later.",
+)
+def test_props_in_a_multi_line_code_span_are_left_alone(tmp_path: Path):
+    partial = "Write `<P\n{props.x}\n/>` in MDX."
+    assert props_markdown(tmp_path, partial, '<Part x="v" />') == partial
