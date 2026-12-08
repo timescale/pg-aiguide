@@ -262,3 +262,44 @@ def test_repo_headings_that_skip_a_level_are_siblings(
     ]
     # The breadcrumb of a section is the page, not the section before it.
     assert chunks[2].content.startswith("# 2026.11.11-beta\n\n## Fixed\n\n")
+
+
+def test_a_body_h1_links_to_its_anchor_and_the_intro_to_the_page(
+    source: RepoDocsSource, tmp_path: Path
+):
+    # The shape of Tiger's build/cost-optimization/index.mdx.
+    content = tmp_path / "site" / "content"
+    content.mkdir(parents=True)
+    body = "Text that is long enough to be kept as a chunk of its own."
+    (content / "costs.mdx").write_text(
+        f"---\ntitle: Cost optimization\n---\n\n{body}\n\n"
+        f"# Lower your bill\n\n{body}\n\n## Storage\n\n{body}\n"
+    )
+    importer = MarkdownRepoImporter(source, tmp_path)
+    importer.pages = list(read_pages(source, tmp_path))
+    [page] = importer.get_pages()
+    chunks = chunk_page(importer)
+    assert [c.header_path for c in chunks] == [
+        ["Cost optimization"],
+        ["Lower your bill (#lower-your-bill)"],
+        ["Lower your bill (#lower-your-bill)", "Storage (#storage)"],
+    ]
+    assert [importer.chunk_url(page.page, c) for c in chunks] == [
+        "https://example.com/docs/costs",
+        "https://example.com/docs/costs#lower-your-bill",
+        "https://example.com/docs/costs#storage",
+    ]
+
+
+def test_a_page_title_that_looks_like_an_anchor_is_not_one(
+    source: RepoDocsSource, tmp_path: Path
+):
+    content = tmp_path / "site" / "content"
+    content.mkdir(parents=True)
+    body = "Text that is long enough to be kept as a chunk of its own."
+    (content / "c.mdx").write_text(f"---\ntitle: C (#1)\n---\n\n{body}\n")
+    importer = MarkdownRepoImporter(source, tmp_path)
+    importer.pages = list(read_pages(source, tmp_path))
+    [page] = importer.get_pages()
+    [chunk] = chunk_page(importer)
+    assert importer.chunk_url(page.page, chunk) == "https://example.com/docs/c"

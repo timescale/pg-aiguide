@@ -1,6 +1,7 @@
 """Ingest the pages of a docs repo into its pages and chunks tables."""
 
 import hashlib
+import re
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -8,13 +9,16 @@ import psycopg
 from ingest.document_importer import DocumentImporter
 from ingest.markdown_repo.mdx import clean_heading
 from ingest.markdown_repo.source import RepoDocsSource, RepoPage, read_pages
-from ingest.models import Page, PageSource
+from ingest.models import Chunk, Page, PageSource
 from ingest.utils.fences import FenceTracker
 from ingest.utils.locking import acquire_ingest_lock
 
 # A run that would drop more than this share of the stored pages stops, so a
 # bad checkout or a moved content directory cannot empty the docs.
 MAX_PAGE_LOSS = 0.5
+
+# The anchor `annotate_headings` appends to a heading.
+_ANCHOR = re.compile(r"\s\((#[^)\s]+)\)$")
 
 
 def _content_key(content: str) -> str:
@@ -65,6 +69,19 @@ class MarkdownRepoImporter(DocumentImporter):
                 fences=FenceTracker,
                 heading_levels=True,
             )
+
+    def chunk_url(self, page: Page, chunk: Chunk) -> str:
+        """Link to the section a chunk is in: the page, plus a heading anchor.
+
+        A heading of the page body ends with the anchor `annotate_headings`
+        gave it, also an H1, whose path has one entry. The chunks before the
+        first heading have the page title as their path, which has none.
+        """
+        if chunk.header_path and chunk.header_path != [page.title]:
+            anchor = _ANCHOR.search(chunk.header_path[-1])
+            if anchor:
+                return page.url + anchor.group(1).lower()
+        return page.url
 
     def embed(self, content: str) -> list[float] | str | None:
         stored = self._stored_embeddings.get(_content_key(content))
