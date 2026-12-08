@@ -89,9 +89,10 @@ class MarkdownRepoImporter(DocumentImporter):
             self._stored_embeddings.get(_content_key(content)) for content in contents
         ]
         missing = [i for i, embedding in enumerate(embeddings) if embedding is None]
-        created = super().embed_many([contents[i] for i in missing])
-        for i, embedding in zip(missing, created, strict=True):
-            embeddings[i] = embedding
+        if missing:
+            created = super().embed_many([contents[i] for i in missing])
+            for i, embedding in zip(missing, created, strict=True):
+                embeddings[i] = embedding
         self.embeddings_reused += len(contents) - len(missing)
         self.embeddings_created += len(missing)
         return embeddings

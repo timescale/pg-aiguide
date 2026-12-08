@@ -163,6 +163,22 @@ def test_embed_many_reuses_stored_embeddings_and_embeds_the_rest_at_once(
     assert (importer.embeddings_reused, importer.embeddings_created) == (2, 2)
 
 
+def test_embed_many_of_stored_chunks_only_sends_no_request(
+    source: RepoDocsSource, checkout: Path, monkeypatch: pytest.MonkeyPatch
+):
+    def embed_with_api(_self, contents: list[str]):
+        raise AssertionError(f"sent a request for {contents}")
+
+    monkeypatch.setattr(DocumentImporter, "embed_many", embed_with_api)
+    importer = MarkdownRepoImporter(source, checkout)
+    importer._load_stored_embeddings(
+        FakeConn(stored_chunks=[("same", "[1,2]")])  # type: ignore[arg-type]
+    )
+
+    assert importer.embed_many(["same", "same"]) == ["[1,2]", "[1,2]"]
+    assert (importer.embeddings_reused, importer.embeddings_created) == (2, 0)
+
+
 class FakeEmbeddings:
     """Stands in for the embeddings API: records each request it gets."""
 
