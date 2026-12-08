@@ -76,8 +76,10 @@ def test_an_import_cannot_leave_the_checkout(source: RepoDocsSource, tmp_path: P
     (root / "site" / "content" / "a.mdx").write_text(
         "Before.\n\n<include>../../../secret.mdx</include>\n\nAfter."
     )
-    [page] = read_pages(source, root)
-    assert page.markdown == "Before.\n\nAfter."
+    with pytest.raises(
+        ConversionError, match=r"a\.mdx: partial .* outside the checkout"
+    ):
+        list(read_pages(source, root))
 
 
 def test_chunks_carry_their_headings_and_anchors(
@@ -166,3 +168,32 @@ def test_a_draft_with_invalid_frontmatter_stops_the_run(
     )
     with pytest.raises(ConversionError, match=r"b\.mdx: invalid frontmatter"):
         list(read_pages(source, tmp_path))
+
+
+def test_a_missing_partial_stops_the_run(source: RepoDocsSource, tmp_path: Path):
+    content = tmp_path / "site" / "content"
+    content.mkdir(parents=True)
+    (content / "a.mdx").write_text(
+        'import Steps from "@partials/_steps.mdx";\n\nIntro.\n\n<Steps />\n'
+    )
+    with pytest.raises(
+        ConversionError, match=r"a\.mdx: partial @partials/_steps\.mdx not found"
+    ):
+        list(read_pages(source, tmp_path))
+
+
+def test_a_missing_partial_stops_the_importer_before_any_query(
+    source: RepoDocsSource, tmp_path: Path
+):
+    content = tmp_path / "site" / "content"
+    content.mkdir(parents=True)
+    (content / "a.mdx").write_text("Intro.\n\n<include>./_gone.mdx</include>\n")
+    calls: list[str] = []
+
+    class Conn:
+        def execute(self, sql: str, _params=None):
+            calls.append(sql)
+
+    with pytest.raises(ConversionError, match=r"_gone\.mdx not found"):
+        MarkdownRepoImporter(source, tmp_path).run(Conn())  # type: ignore[arg-type]
+    assert calls == []

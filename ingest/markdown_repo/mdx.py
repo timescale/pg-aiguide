@@ -264,7 +264,12 @@ def _strip_esm(text: str) -> tuple[str, dict[str, str]]:
 def _resolve_module(
     module: str, page: Path, root: Path, options: MdxOptions
 ) -> Path | None:
-    """Return the file an import or include names, if it is inside the repo."""
+    """Return the Markdown file an import or include names.
+
+    Returns None for a module that is not Markdown, such as a component.
+    Raises `ConversionError` for a Markdown module that is not a file inside
+    the repo: the page would lose its content.
+    """
     if not module.endswith((".md", ".mdx")):
         return None
     target = None
@@ -275,8 +280,10 @@ def _resolve_module(
     if target is None:
         target = root / module[1:] if module.startswith("/") else page.parent / module
     target = target.resolve()
-    if not target.is_file() or not target.is_relative_to(root.resolve()):
-        return None
+    if not target.is_relative_to(root.resolve()):
+        raise ConversionError(f"partial {module} is outside the checkout")
+    if not target.is_file():
+        raise ConversionError(f"partial {module} not found at {target}")
     return target
 
 
@@ -286,25 +293,40 @@ def _inline_partials(
     root: Path,
     options: MdxOptions,
     mask: _CodeMask,
-    depth: int = 0,
+    parents: tuple[Path, ...] = (),
 ) -> str:
     """Strip ESM from masked `text` and inline every partial it uses.
 
-    A partial's code goes into the same mask as the page's.
+    A partial's code goes into the same mask as the page's. A Markdown
+    partial that is missing, outside the repo, includes itself or nests too
+    deep raises `ConversionError`.
+
+    Args:
+        page: The file `text` comes from.
+        parents: The files that include `page`, the page being converted first.
     """
     text, imports = _strip_esm(text)
+    chain = (*parents, page.resolve())
 
     def load(module: str) -> str | None:
-        if depth >= _MAX_INCLUDE_DEPTH:
-            return None
-        target = _resolve_module(module, page, root, options)
+        try:
+            target = _resolve_module(module, page, root, options)
+        except ConversionError as e:
+            via = f" (imported by {page})" if parents else ""
+            raise ConversionError(f"{chain[0]}: {e}{via}") from e
         if target is None:
             return None
+        where = " -> ".join(str(p) for p in (*chain, target))
+        if target in chain:
+            raise ConversionError(f"{chain[0]}: partials include each other: {where}")
+        if len(chain) > _MAX_INCLUDE_DEPTH:
+            raise ConversionError(
+                f"{chain[0]}: partials nest more than {_MAX_INCLUDE_DEPTH} "
+                f"deep: {where}"
+            )
         _, body = split_frontmatter(target.read_text(encoding="utf-8"), target)
         body = mask.mask(body)
-        return _inline_partials(body, target, root, options, mask, depth + 1).strip(
-            "\n"
-        )
+        return _inline_partials(body, target, root, options, mask, chain).strip("\n")
 
     def indented(match: re.Match[str], content: str) -> str:
         # Keep the partial at the indent of the tag it replaces.
@@ -321,10 +343,13 @@ def _inline_partials(
     text = _INCLUDE.sub(include, text)
 
     for name, module in imports.items():
+        tag = re.compile(rf"<{re.escape(name)}(?:\s[^<>]*?)?/>")
+        # Only a partial the page uses has to resolve.
+        if not tag.search(text):
+            continue
         content = load(module)
         if content is None:
             continue
-        tag = re.compile(rf"<{re.escape(name)}(?:\s[^<>]*?)?/>")
         text = tag.sub(lambda m, c=content: indented(m, c), text)
     return text
 

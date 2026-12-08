@@ -282,3 +282,49 @@ def test_invalid_frontmatter_names_the_file(frontmatter: str):
 
 def test_empty_frontmatter_is_an_empty_mapping():
     assert split_frontmatter("---\n# only a comment\n---\nBody") == ({}, "Body")
+
+
+def write_partials(root: Path, files: dict[str, str]) -> Path:
+    for name, text in files.items():
+        (root / name).write_text(text)
+    return root / "page.mdx"
+
+
+def test_a_nested_missing_partial_names_the_page_and_the_partial(tmp_path: Path):
+    page = write_partials(
+        tmp_path, {"_outer.mdx": 'import In from "./_in.mdx";\n\n<In />\n'}
+    )
+    text = 'import Outer from "./_outer.mdx";\n\n<Outer />\n'
+    with pytest.raises(ConversionError) as error:
+        convert(text, page, tmp_path, MdxOptions())
+    message = str(error.value)
+    assert message.startswith(f"{page}: partial ./_in.mdx not found")
+    assert message.endswith(f"(imported by {(tmp_path / '_outer.mdx').resolve()})")
+
+
+def test_partials_that_include_each_other_stop_the_conversion(tmp_path: Path):
+    page = write_partials(
+        tmp_path,
+        {
+            "_a.mdx": "A.\n\n<include>./_b.mdx</include>\n",
+            "_b.mdx": "B.\n\n<include>./_a.mdx</include>\n",
+        },
+    )
+    with pytest.raises(ConversionError, match="partials include each other"):
+        convert("<include>./_a.mdx</include>", page, tmp_path, MdxOptions())
+
+
+def test_partials_nested_too_deep_stop_the_conversion(tmp_path: Path):
+    files = {f"_{i}.mdx": f"{i}\n\n<include>./_{i + 1}.mdx</include>" for i in range(9)}
+    files["_9.mdx"] = "9"
+    page = write_partials(tmp_path, files)
+    with pytest.raises(ConversionError, match="nest more than 8 deep"):
+        convert("<include>./_0.mdx</include>", page, tmp_path, MdxOptions())
+    # Eight levels are fine.
+    assert convert("<include>./_2.mdx</include>", page, tmp_path, MdxOptions())
+
+
+def test_an_unused_import_does_not_have_to_resolve(tmp_path: Path):
+    page = tmp_path / "page.mdx"
+    text = 'import Gone from "./_gone.mdx";\n\nText.'
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == "Text."
