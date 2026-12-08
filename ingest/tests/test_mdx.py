@@ -328,3 +328,38 @@ def test_an_unused_import_does_not_have_to_resolve(tmp_path: Path):
     page = tmp_path / "page.mdx"
     text = 'import Gone from "./_gone.mdx";\n\nText.'
     assert convert(text, page, tmp_path, MdxOptions()).markdown == "Text."
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("export const a = 1;\nText right after.", "Text right after."),
+        ("export const a = 1\nText right after.", "Text right after."),
+        ("export const meta = {\n  a: 1,\n\n  b: '}',\n};\nText.", "Text."),
+        ("export const a =\n  1;\nText.", "Text."),
+        (
+            "export default function Layout({ children }) {\n"
+            "  const x = `{`; // }\n\n  return children;\n}\nText.",
+            "Text.",
+        ),
+        ("export const t = `a\n{\nb`;\nText.", "Text."),
+    ],
+)
+def test_an_export_ends_where_its_statement_ends(text: str, expected: str):
+    assert markdown(text) == expected
+
+
+def test_an_export_with_open_brackets_ends_at_a_blank_line():
+    assert markdown("export const a = {\nb: 1\n\nText.") == "Text."
+
+
+def test_an_import_right_after_an_export_is_read(tmp_path: Path):
+    (tmp_path / "_p.mdx").write_text("Partial text.")
+    text = 'export const a = 1;\nimport P from "./_p.mdx";\n\n<P />'
+    page = tmp_path / "page.mdx"
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == "Partial text."
+
+
+def test_prose_that_starts_like_a_named_import_is_kept():
+    text = "import {\n  a list of words\n\nMore text."
+    assert markdown(text) == text

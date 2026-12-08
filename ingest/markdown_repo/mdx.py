@@ -231,6 +231,67 @@ class _CodeMask:
 # --------------------------------------------------------------------------- #
 
 
+def _brackets(line: str, depth: int, quote: str) -> tuple[int, str]:
+    """Count the open brackets of JavaScript code, from the state before `line`.
+
+    Returns the depth and the quote of a template string still open after the
+    line. Brackets in strings and comments do not count.
+    """
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if quote:
+            if char == "\\":
+                i += 1
+            elif char == quote:
+                quote = ""
+        elif char in "\"'`":
+            quote = char
+        elif line.startswith("//", i):
+            break
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        i += 1
+    # Only a template string can go on to the next line.
+    return depth, quote if quote == "`" else ""
+
+
+# A statement whose line ends with one of these goes on to the next line.
+_CONTINUED = ("=", "=>", ",", "+", "-", "?", ":", "&&", "||")
+
+
+def _export_end(lines: list[str], start: int) -> int:
+    """The index of the last line of the export that starts at `start`."""
+    depth, quote = 0, ""
+    for i in range(start, len(lines)):
+        line = lines[i]
+        if not line.strip() and depth <= 0 and not quote:
+            return i
+        depth, quote = _brackets(line, depth, quote)
+        if depth <= 0 and not quote and not line.rstrip().endswith(_CONTINUED):
+            return i
+    # The brackets never balance: end at the next blank line.
+    return next(
+        (i for i in range(start, len(lines)) if not lines[i].strip()), len(lines) - 1
+    )
+
+
+def _import_end(lines: list[str], start: int) -> int | None:
+    """The last line of a named import spread over lines, if it has one.
+
+    The import ends with its `from "module"`. A blank line first means the
+    lines are prose that starts with "import {".
+    """
+    for i in range(start + 1, len(lines)):
+        if _IMPORT_END.search(lines[i]):
+            return i
+        if not lines[i].strip():
+            return None
+    return None
+
+
 def _strip_esm(text: str) -> tuple[str, dict[str, str]]:
     """Remove import and export statements.
 
@@ -238,26 +299,26 @@ def _strip_esm(text: str) -> tuple[str, dict[str, str]]:
     """
     imports: dict[str, str] = {}
     out: list[str] = []
-    lines = iter(text.split("\n"))
-    for line in lines:
+    lines = text.split("\n")
+    i = 0
+    while i < len(lines):
+        line = lines[i]
         if _IMPORT_ONE_LINE.match(line):
             default = _DEFAULT_IMPORT.match(line)
             if default:
                 imports[default.group(1)] = default.group(2)
+            i += 1
             continue
         if _IMPORT_START.match(line) and "{" in line and "}" not in line:
-            # A named import spread over several lines.
-            for rest in lines:
-                if _IMPORT_END.search(rest):
-                    break
-            continue
-        if _EXPORT_START.match(line):
-            # An export runs to the next blank line.
-            for rest in lines:
-                if not rest.strip():
-                    break
+            end = _import_end(lines, i)
+            if end is not None:
+                i = end + 1
+                continue
+        elif _EXPORT_START.match(line):
+            i = _export_end(lines, i) + 1
             continue
         out.append(line)
+        i += 1
     return "\n".join(out), imports
 
 
