@@ -61,7 +61,7 @@ def test_a_ref_with_all_fails():
         plan_ingest.plan("all", "", TAG)
 
 
-@pytest.mark.parametrize("source", ["tiger", "postgres", "postgis"])
+@pytest.mark.parametrize("source", ["postgres", "postgis"])
 def test_a_ref_with_a_source_that_is_not_a_docs_repo_fails(source: str):
     with pytest.raises(ValueError, match="does not take a ref"):
         plan_ingest.plan(source, "", TAG)
@@ -139,3 +139,21 @@ def test_the_workflow_checks_out_the_planned_ref():
     # inputs.ref would skip the check in plan_ingest.py.
     assert checkout["with"]["ref"] == "${{ matrix.ref }}"
     assert workflow["jobs"]["ingest-prod"]["steps"] == steps
+
+
+@pytest.mark.parametrize(
+    ("args", "ref"),
+    [
+        (("tiger", ""), ""),
+        (("tiger", "", "main"), "main"),
+        (("tiger", "", "5ab9590"), "5ab9590"),
+        (("all", ""), ""),
+    ],
+)
+def test_tiger_is_a_docs_repo_at_any_ref(args: tuple[str, ...], ref: str):
+    [entry] = [e for e in plan_ingest.plan(*args) if e["source"] == "tiger"]
+    assert entry["repository"] == "timescale/Tiger-Data-Docs"
+    assert entry["command"] == "repo_docs.py tiger --checkout ../source-docs"
+    assert entry["token_secret"] == ""
+    # "" checks out the default branch, which is the published docs.
+    assert entry["ref"] == ref

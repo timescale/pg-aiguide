@@ -34,6 +34,15 @@ VERSIONS_BY_SOURCE = {
 # a run names a release tag that matches the pattern, and "all" leaves the
 # source out. Keep this in step with `ingest/markdown_repo/sources.py`.
 REPO_SOURCES = {
+    "tiger": {
+        "repository": "timescale/Tiger-Data-Docs",
+        "paths": [
+            "src/content/docs",
+            "src/partials",
+            "src/constants.ts",
+            "src/lib/glossary-data.ts",
+        ],
+    },
     "tsdbe": {
         "repository": "timescale/enterprise",
         "paths": ["docs/live/content", "docs/live/blume.config.ts"],
@@ -68,8 +77,6 @@ def build_entry(source: str, version: str, ref: str = "") -> dict:
             "token_secret": repo.get("token_secret", ""),
             "ref": ref,
         }
-    if source == "tiger":
-        return {"source": source, "label": "tiger", "command": "tiger_docs.py"}
     if source == "postgis":
         return {
             "source": source,

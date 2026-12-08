@@ -196,6 +196,43 @@ describe('assemblePage — header_path sources', () => {
       '# CREATE INDEX\n\nCREATE INDEX constructs an index on the specified column(s).',
     );
   });
+
+  test('reads a docs repo section: breadcrumb on each chunk, heading on the first', () => {
+    const metadata = {
+      header_path: ['Install', 'Requirements (#requirements)'],
+      source_url: 'https://x/docs/p#requirements',
+    };
+    const doc = assemblePage('tiger', page, [
+      {
+        id: 1,
+        page_id: 7,
+        chunk_index: 1,
+        sub_chunk_index: 0,
+        content: '# Install\n\n## Requirements\n\nA Linux host with a kernel',
+        metadata,
+      },
+      {
+        id: 2,
+        page_id: 7,
+        chunk_index: 1,
+        sub_chunk_index: 1,
+        content:
+          '# Install\n\n of version 5 or later, with a kernel of any kind.',
+        metadata,
+      },
+    ]);
+    const section = doc.sections[0];
+    expect(section?.headings).toEqual([
+      { level: 1, text: 'Install' },
+      { level: 2, text: 'Requirements' },
+    ]);
+    // "with a kernel" repeats, and is not taken for a crawl overlap.
+    expect(section?.body).toBe(
+      '## Requirements\n\nA Linux host with a kernel of version 5 or later, with a kernel of any kind.',
+    );
+    expect(section?.overlapTrimmed).toBe(false);
+    expect(section?.url).toBe('https://x/docs/p#requirements');
+  });
 });
 
 describe('splitIntoParts', () => {

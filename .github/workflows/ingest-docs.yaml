@@ -26,7 +26,7 @@ on:
         required: false
         default: ""
       ref:
-        description: "Release tag of the docs repo to ingest. Required for tsdbe, which takes only a release tag (refs/tags/vX.Y.Z or refs/tags/vX.Y.Z-beta, not -alpha.N), e.g. refs/tags/v2026.12.0-beta. Not valid with 'all', postgres or postgis."
+        description: "Ref of the docs repo to ingest. tiger takes any commit or tag; empty means its default branch. tsdbe requires a release tag (refs/tags/vX.Y.Z or refs/tags/vX.Y.Z-beta, not -alpha.N), e.g. refs/tags/v2026.12.0-beta. Not valid with 'all', postgres or postgis."
         type: string
         required: false
         default: ""
