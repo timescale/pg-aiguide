@@ -1,6 +1,7 @@
 from pathlib import Path, PurePosixPath
 
 from ingest.markdown_repo.mdx import MdxOptions, convert
+from ingest.markdown_repo.source import read_pages
 from ingest.markdown_repo.sources import (
     SOURCES,
     TIGER,
@@ -108,3 +109,48 @@ def test_each_source_has_its_own_tables():
     tables = [s.pages_table for s in SOURCES.values()]
     tables += [s.chunks_table for s in SOURCES.values()]
     assert len(tables) == len(set(tables))
+
+
+GLOSSARY_DATA = """export interface GlossaryTerm {
+  term: string;
+  definition: string;
+  category: string;
+}
+
+export const glossaryTerms: GlossaryTerm[] = [
+  { term: "ACL (Access Control List)", definition: "a table that tells a computer operating system which access rights each user has to a particular system object.", category: "Security" },
+  { term: "ACID", definition: "a set of properties (atomicity, consistency, isolation, durability) that guarantee database transactions are processed reliably.", category: "PostgreSQL" },
+  { term: "Query planner/optimizer", definition: "the part of the database that picks the cheapest way to run a query, from the statistics it keeps about each table.", category: "PostgreSQL" },
+];
+"""
+
+
+def tiger_checkout(root: Path, glossary_data: str = GLOSSARY_DATA) -> Path:
+    """A checkout of the Tiger docs with the glossary page and its data file."""
+    for name, text in {
+        "src/constants.ts": 'export const PG = "PostgreSQL";\n',
+        "src/lib/glossary-data.ts": glossary_data,
+        "src/content/docs/learn/glossary.mdx": (
+            '---\ntitle: "Glossary"\n---\n\n'
+            'import { GlossaryContent } from "@components/Glossary";\n\n'
+            "This glossary defines technical terms.\n\n"
+            "<GlossaryContent client:load />\n"
+        ),
+    }.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    return root
+
+
+def test_the_glossary_page_has_every_term_in_order(tmp_path: Path):
+    [page] = read_pages(TIGER, tiger_checkout(tmp_path))
+    assert page.url == "https://www.tigerdata.com/docs/learn/glossary"
+    lines = page.markdown.split("\n")
+    assert lines[0] == "This glossary defines technical terms."
+    terms = [line.lstrip("#").strip() for line in lines if line.startswith("#")]
+    assert terms == [
+        "ACL (Access Control List) (#acl-access-control-list)",
+        "ACID (#acid)",
+        "Query planner/optimizer (#query-planneroptimizer)",
+    ]
+    assert "Security: a table that tells" in page.markdown
