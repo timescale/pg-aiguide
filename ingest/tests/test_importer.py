@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from ingest import document_importer
 from ingest.constants import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_ID
 from ingest.document_importer import (
     EMBED_BATCH_BYTES,
@@ -232,6 +233,35 @@ def test_a_wrong_answer_is_tried_again_one_text_at_a_time(mangle):
     embeddings = importer_with(api).embed_many(["a", "bbb", "cc"])
     assert embeddings == [[1.0], [3.0], [2.0]]
     assert api.requests == [["a", "bbb", "cc"], "a", "bbb", "cc"]
+
+
+def test_a_refused_text_alone_is_not_sent_again():
+    api = FakeEmbeddings(refuse="bad")
+    assert importer_with(api).embed_many(["bad"]) == [None]
+    assert api.requests == ["bad"]
+
+
+@pytest.mark.parametrize("contents", [["a"], ["a", "bb"]])
+def test_a_missing_api_key_stops_embed_many(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], contents
+):
+    def no_key():
+        raise ValueError("OPENAI_API_KEY or OPENROUTER_API_KEY must be set")
+
+    monkeypatch.setattr(document_importer, "make_openai_client", no_key)
+    importer = OnePageImporter("latest", "example_pages", "example_chunks")
+    with pytest.raises(ValueError, match="must be set"):
+        importer.embed_many(contents)
+    assert "Warning" not in capsys.readouterr().out
+
+
+def test_embed_many_of_no_chunks_builds_no_client(monkeypatch: pytest.MonkeyPatch):
+    def no_client():
+        raise AssertionError("built a client")
+
+    monkeypatch.setattr(document_importer, "make_openai_client", no_client)
+    importer = OnePageImporter("latest", "example_pages", "example_chunks")
+    assert importer.embed_many([]) == []
 
 
 def test_embedding_batches_stay_under_the_limits_of_one_request():

@@ -81,8 +81,14 @@ class DocumentImporter(ABC):
         """
         embeddings: list[Embedding] = []
         for batch in embedding_batches(contents):
+            if len(batch) == 1:
+                # Its retry would be the same request.
+                embeddings.append(self.embed(batch[0]))
+                continue
+            # Outside the try, as in `embed`: a missing API key stops the run.
+            client = self._openai
             try:
-                response = self._openai.embeddings.create(
+                response = client.embeddings.create(
                     model=EMBEDDING_MODEL_ID,
                     input=batch,
                     dimensions=EMBEDDING_DIMENSIONS,
