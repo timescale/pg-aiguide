@@ -38,3 +38,55 @@ def test_a_long_section_repeats_the_breadcrumb_but_not_its_own_heading():
     assert "## Section" not in chunks[1].content
     assert all(len(ENC.encode(c.content)) <= MAX_CHUNK_TOKENS for c in chunks)
     assert all(c.token_count == len(ENC.encode(c.content)) for c in chunks)
+
+
+SECTION_BODY = "Text that is long enough to be kept as a chunk of its own."
+
+
+def test_a_hash_line_in_a_fence_is_code_and_the_next_heading_starts_a_section():
+    chunks = chunk_markdown_lines(
+        [
+            "## Run",
+            SECTION_BODY,
+            "```bash",
+            "# a comment, not a heading",
+            "echo hi",
+            "```",
+            "## After",
+            SECTION_BODY,
+        ],
+        initial_header="Page",
+        initial_header_path=["Page"],
+    )
+    assert [c.header_path for c in chunks] == [["Page", "Run"], ["Page", "After"]]
+    assert "# a comment, not a heading" in chunks[0].content
+
+
+def test_fences_without_a_language_and_with_one_pair_up_in_order():
+    chunks = chunk_markdown_lines(
+        [
+            "```",
+            "# one",
+            "```",
+            SECTION_BODY,
+            "```sql",
+            "# two",
+            "```",
+            "# Next",
+            SECTION_BODY,
+        ],
+        initial_header="Page",
+        initial_header_path=["Page"],
+    )
+    assert [c.header_path for c in chunks] == [["Page"], ["Next"]]
+
+
+def test_a_refentry_page_has_one_section():
+    chunks = chunk_markdown_lines(
+        ["# CREATE TABLE", SECTION_BODY, "## Description", SECTION_BODY],
+        initial_header="Page",
+        initial_header_path=["Page"],
+        refentry=True,
+    )
+    assert [c.header_path for c in chunks] == [["CREATE TABLE"]]
+    assert "## Description" in chunks[0].content

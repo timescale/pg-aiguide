@@ -1,0 +1,146 @@
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from ingest.document_importer import DocumentImporter
+from ingest.markdown_repo.importer import MarkdownRepoImporter, _content_key
+from ingest.markdown_repo.source import RepoDocsSource
+
+
+class FakeResult:
+    def __init__(self, rows: list[tuple[Any, ...]]):
+        self.rows = rows
+
+    def fetchone(self) -> tuple[Any, ...] | None:
+        return self.rows[0] if self.rows else None
+
+    def __iter__(self) -> Iterator[tuple[Any, ...]]:
+        return iter(self.rows)
+
+
+class FakeConn:
+    """Answers the importer's queries, and records each call in order."""
+
+    def __init__(self, stored_pages: int = 0, stored_chunks=()):
+        self.stored_pages = stored_pages
+        self.stored_chunks = list(stored_chunks)
+        self.calls: list[str] = []
+
+    def execute(self, sql: str, _params=None) -> FakeResult:
+        if "pg_try_advisory_lock" in sql:
+            self.calls.append("lock")
+            return FakeResult([(True,)])
+        if "count(*)" in sql:
+            self.calls.append("count pages")
+            return FakeResult([(self.stored_pages,)])
+        if "embedding::text" in sql:
+            self.calls.append("load embeddings")
+            return FakeResult(self.stored_chunks)
+        self.calls.append(sql.split()[0])
+        return FakeResult([])
+
+    def commit(self) -> None:
+        self.calls.append("commit")
+
+
+@pytest.fixture
+def staged(monkeypatch: pytest.MonkeyPatch) -> list[FakeConn]:
+    """Replace the shared run, which writes the tables, with a recorder."""
+    runs: list[FakeConn] = []
+
+    def run(_self, conn: FakeConn) -> None:
+        conn.calls.append("stage and swap")
+        runs.append(conn)
+
+    monkeypatch.setattr(DocumentImporter, "run", run)
+    return runs
+
+
+def test_a_run_reads_the_stored_docs_and_then_runs_the_shared_import(
+    source: RepoDocsSource, checkout: Path, staged: list[FakeConn]
+):
+    conn = FakeConn(stored_pages=3, stored_chunks=[("text", "[1,2]")])
+    importer = MarkdownRepoImporter(source, checkout)
+    importer.run(conn)  # type: ignore[arg-type]
+    assert len(importer.pages) == 3
+    assert staged == [conn]
+    assert conn.calls[-1] == "stage and swap"
+    assert "count pages" in conn.calls
+    assert "load embeddings" in conn.calls
+    assert importer._stored_embeddings == {_content_key("text"): "[1,2]"}
+
+
+@pytest.mark.parametrize(("stored", "ok"), [(0, True), (6, True), (7, False)])
+def test_a_run_stops_when_it_would_drop_more_than_half_of_the_pages(
+    source: RepoDocsSource,
+    checkout: Path,
+    staged: list[FakeConn],
+    stored: int,
+    ok: bool,
+):
+    # The fixture checkout has 3 pages. 3 of 6 is a loss of half, which is
+    # allowed; 3 of 7 is more.
+    conn = FakeConn(stored_pages=stored)
+    importer = MarkdownRepoImporter(source, checkout)
+    if ok:
+        importer.run(conn)  # type: ignore[arg-type]
+        assert staged == [conn]
+    else:
+        with pytest.raises(RuntimeError, match="3 pages, and 7 are stored"):
+            importer.run(conn)  # type: ignore[arg-type]
+        assert staged == []
+
+
+def test_allow_page_loss_skips_the_check(
+    source: RepoDocsSource, checkout: Path, staged: list[FakeConn]
+):
+    conn = FakeConn(stored_pages=100)
+    MarkdownRepoImporter(source, checkout, allow_page_loss=True).run(conn)  # type: ignore[arg-type]
+    assert "count pages" not in conn.calls
+    assert staged == [conn]
+
+
+def test_no_reuse_skips_loading_the_stored_embeddings(
+    source: RepoDocsSource, checkout: Path, staged: list[FakeConn]
+):
+    conn = FakeConn(stored_chunks=[("text", "[1,2]")])
+    importer = MarkdownRepoImporter(source, checkout, reuse_embeddings=False)
+    importer.run(conn)  # type: ignore[arg-type]
+    assert "load embeddings" not in conn.calls
+    assert importer._stored_embeddings == {}
+    assert staged == [conn]
+
+
+def test_a_checkout_without_pages_stops_before_any_query(
+    source: RepoDocsSource, tmp_path: Path, staged: list[FakeConn]
+):
+    (tmp_path / "site" / "content").mkdir(parents=True)
+    (tmp_path / "site" / "content" / "_partial.mdx").write_text("Not a page.")
+    conn = FakeConn()
+    with pytest.raises(RuntimeError, match="no pages under"):
+        MarkdownRepoImporter(source, tmp_path).run(conn)  # type: ignore[arg-type]
+    assert conn.calls == []
+    assert staged == []
+
+
+def test_embed_reuses_a_stored_embedding_by_content(
+    source: RepoDocsSource, checkout: Path, monkeypatch: pytest.MonkeyPatch
+):
+    created: list[str] = []
+
+    def embed_with_api(_self, content: str) -> list[float]:
+        created.append(content)
+        return [0.5]
+
+    monkeypatch.setattr(DocumentImporter, "embed", embed_with_api)
+    importer = MarkdownRepoImporter(source, checkout)
+    importer._load_stored_embeddings(
+        FakeConn(stored_chunks=[("same", "[1,2]")])  # type: ignore[arg-type]
+    )
+
+    assert importer.embed("same") == "[1,2]"
+    assert importer.embed("same") == "[1,2]"
+    assert importer.embed("changed") == [0.5]
+    assert created == ["changed"]
+    assert (importer.embeddings_reused, importer.embeddings_created) == (2, 1)

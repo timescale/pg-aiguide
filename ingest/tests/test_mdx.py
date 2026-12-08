@@ -222,3 +222,24 @@ def test_routes(path: str, route: str):
 
 def test_routes_keep_prefixes_and_groups_by_default():
     assert route_of(PurePosixPath("(a)/01-b/index.mdx")) == "(a)/01-b"
+
+
+def test_imports_of_other_components_are_ignored(tmp_path: Path):
+    (tmp_path / "Widget.astro").write_text("<div>Not markdown.</div>")
+    page = tmp_path / "page.mdx"
+    text = 'import Widget from "./Widget.astro";\n\nBefore.\n\n<Widget />\n\nAfter.'
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == ("Before.\n\nAfter.")
+
+
+def test_a_partial_is_inlined_at_the_indent_of_its_tag(tmp_path: Path):
+    (tmp_path / "_part.mdx").write_text("---\ntitle: P\n---\n\nLine one.\nLine two.\n")
+    page = tmp_path / "page.mdx"
+    text = 'import Part from "./_part.mdx";\n\n- Item\n\n  <Part />\n'
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == (
+        "- Item\n\n  Line one.\n  Line two."
+    )
+
+
+def test_an_export_ends_at_a_blank_line():
+    text = "export const meta = {\n  a: 1,\n};\n\nText."
+    assert markdown(text) == "Text."
