@@ -1,11 +1,13 @@
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
+from ingest.utils.fences import ColumnZeroToggle, FenceTracker
+
 
 @dataclass
 class Page:
     id: int
-    version: int
+    version: int | str
     url: str
     domain: str
     filename: str
@@ -30,3 +32,7 @@ class PageSource:
     initial_header_path: list[str] = field(default_factory=list)
     refentry: bool = False
     header_transform: Callable[[str], str] | None = None
+    with_headings: bool = False
+    heading_clean: Callable[[str], str] | None = None
+    fences: type[FenceTracker] = ColumnZeroToggle
+    heading_levels: bool = False

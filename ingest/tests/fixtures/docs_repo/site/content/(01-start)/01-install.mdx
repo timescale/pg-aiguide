@@ -1,0 +1,48 @@
+---
+title: Install
+description: Install on a Linux host.
+---
+
+import Requirements from "@partials/_requirements.mdx";
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+
+{/* An editor's note that readers never see. */}
+
+Run the installer. See [Upgrade](/guides/upgrade#steps).
+
+## Requirements
+
+<Requirements />
+
+## Steps
+
+<Steps>
+  <Step title="Download">
+    Fetch the script:
+
+    ```bash
+    curl -fsSL {{install-base}}/install.sh | sh
+    export FOO=<Value>
+    ```
+  </Step>
+  <Step title="Run">
+    Use `<HOST>` and `{{product}}` as written.
+  </Step>
+</Steps>
+
+:::warning
+Do not run it twice.
+:::
+
+## Steps
+
+<Tabs>
+  <TabItem label="Debian">
+    Use `apt`.
+  </TabItem>
+  <TabItem label="RHEL">
+    Use `dnf`.
+  </TabItem>
+</Tabs>
+
+<Screenshot name="install/done" alt="The installer at the end" />
