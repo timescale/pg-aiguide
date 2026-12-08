@@ -165,8 +165,10 @@ def test_embed_many_reuses_stored_embeddings_and_embeds_the_rest_at_once(
 class FakeEmbeddings:
     """Stands in for the embeddings API: records each request it gets."""
 
-    def __init__(self, refuse: str | None = None):
+    def __init__(self, refuse: str | None = None, mangle=None):
         self.refuse = refuse
+        # Changes the answer to a request of several texts.
+        self.mangle = mangle
         self.requests: list[str | list[str]] = []
 
     def create(self, *, model: str, input: str | list[str], dimensions: int):
@@ -180,6 +182,8 @@ class FakeEmbeddings:
             SimpleNamespace(index=i, embedding=[float(len(text))])
             for i, text in enumerate(texts)
         ]
+        if self.mangle and isinstance(input, list):
+            data = self.mangle(data)
         return SimpleNamespace(data=list(reversed(data)))
 
 
@@ -210,6 +214,24 @@ def test_a_refused_request_is_tried_again_one_text_at_a_time():
     api = FakeEmbeddings(refuse="bad")
     assert importer_with(api).embed_many(["a", "bad", "cc"]) == [[1.0], None, [2.0]]
     assert api.requests == [["a", "bad", "cc"], "a", "bad", "cc"]
+
+
+@pytest.mark.parametrize(
+    "mangle",
+    [
+        pytest.param(lambda data: data[:-1], id="a text missing"),
+        pytest.param(lambda data: data + data[:1], id="a text twice"),
+        pytest.param(
+            lambda data: [SimpleNamespace(index=9, embedding=[9.0])] + data[1:],
+            id="an unknown index",
+        ),
+    ],
+)
+def test_a_wrong_answer_is_tried_again_one_text_at_a_time(mangle):
+    api = FakeEmbeddings(mangle=mangle)
+    embeddings = importer_with(api).embed_many(["a", "bbb", "cc"])
+    assert embeddings == [[1.0], [3.0], [2.0]]
+    assert api.requests == [["a", "bbb", "cc"], "a", "bbb", "cc"]
 
 
 def test_embedding_batches_stay_under_the_limits_of_one_request():

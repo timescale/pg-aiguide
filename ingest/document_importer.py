@@ -88,7 +88,15 @@ class DocumentImporter(ABC):
                     dimensions=EMBEDDING_DIMENSIONS,
                 )
                 by_index = {item.index: item.embedding for item in response.data}
-                embeddings.extend(by_index[i] for i in range(len(batch)))
+                if len(response.data) != len(batch) or set(by_index) != set(
+                    range(len(batch))
+                ):
+                    raise ValueError(
+                        f"expected {len(batch)} embeddings, got {len(response.data)}"
+                    )
+                # Complete before it is added: a failure retries the whole batch.
+                created = [by_index[i] for i in range(len(batch))]
+                embeddings.extend(created)
             except Exception as e:
                 print(f"  Warning: Failed to embed {len(batch)} chunks at once: {e}")
                 embeddings.extend(self.embed(content) for content in batch)
