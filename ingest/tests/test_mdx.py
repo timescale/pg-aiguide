@@ -445,3 +445,19 @@ def test_an_import_after_an_export_with_a_comment_is_read(tmp_path: Path):
     text = 'export const a = 1 // one, two,\nimport P from "./_p.mdx";\n\n<P />'
     page = tmp_path / "page.mdx"
     assert convert(text, page, tmp_path, MdxOptions()).markdown == "Partial text."
+
+
+def test_a_partial_that_ends_inside_a_fence_closes_it(tmp_path: Path):
+    page = write_partials(tmp_path, {"_run.mdx": "```bash\necho hi\n"})
+    text = "<include>./_run.mdx</include>\n\n## Real heading\n\nText."
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == (
+        "```bash\necho hi\n```\n\n## Real heading (#real-heading)\n\nText."
+    )
+
+
+def test_a_partial_that_starts_with_a_fence_after_a_list_marker(tmp_path: Path):
+    page = write_partials(tmp_path, {"_q.mdx": "```bash\necho hi\n```"})
+    text = 'import Q from "./_q.mdx";\n\n1. <Q />\n2. Then this.\n\n## After\n\nText.'
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == (
+        "1.\n   ```bash\n   echo hi\n   ```\n2. Then this.\n\n## After (#after)\n\nText."
+    )

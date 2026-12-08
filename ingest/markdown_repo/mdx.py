@@ -215,9 +215,20 @@ class _CodeMask:
                 line = _ATTR_TEMPLATE.sub(self._hold_template, line)
                 out.append(_INLINE_CODE.sub(lambda m: self._hold(m.group(0)), line))
         if fences.in_code:
-            # An unclosed fence runs to the end of the page.
+            # An unclosed fence runs to the end of the text. It gets its
+            # closing line, so a partial that ends inside a fence does not
+            # turn the rest of the page into code once it is inlined.
+            while len(block) > 1 and not block[-1].strip():
+                block.pop()
+            block.append(fences.marker)
             out.append(indent + self._hold("\n".join(block)))
         return "\n".join(out)
+
+    def starts_with_block(self, text: str) -> bool:
+        """True when `text` starts with a held code block on its own line."""
+        first = text.split("\n", 1)[0]
+        held = _MASK.fullmatch(first.strip())
+        return bool(held) and "\n" in self._stored[int(held.group(1))][0]
 
     def unmask(
         self,
@@ -441,9 +452,14 @@ def _inline_partials(
         # Keep the partial at the indent of the tag it replaces.
         line_start = match.string.rfind("\n", 0, match.start()) + 1
         lead = match.string[line_start : match.start()]
-        if lead.strip():
-            return content
-        return textwrap.indent(content, lead).lstrip(" \t")
+        if not lead.strip():
+            return textwrap.indent(content, lead).lstrip(" \t")
+        if mask.starts_with_block(content):
+            # After a list marker ("1. <Q />"), a fence would not open a
+            # block. It goes on the next line, at the indent of the item's
+            # content.
+            return "\n" + textwrap.indent(content, " " * len(lead))
+        return content
 
     def include(match: re.Match[str]) -> str:
         content = load(match.group(1))
