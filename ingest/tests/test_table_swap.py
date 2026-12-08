@@ -135,3 +135,43 @@ def test_chunk_ids_stay_unique_and_the_foreign_key_keeps_its_name(
             f"INSERT INTO docs.{CHUNKS} (id, page_id, chunk_index, content) "
             f"SELECT id, page_id, 1, 'dup' FROM docs.{CHUNKS} LIMIT 1"
         )
+
+
+def test_the_chunks_table_keeps_its_primary_key(conn: psycopg.Connection):
+    swap(conn)
+    assert (f"{CHUNKS}_pkey", "p") in constraints(conn, CHUNKS)
+    key_columns = conn.execute(
+        "SELECT a.attname FROM pg_constraint c "
+        "JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey) "
+        "WHERE c.conrelid = to_regclass(%s) AND c.contype = 'p'",
+        [f"docs.{CHUNKS}"],
+    ).fetchall()
+    assert key_columns == [("id",)]
+
+
+def test_the_primary_key_survives_a_second_swap(conn: psycopg.Connection):
+    swap(conn)
+    swap(conn, version="1")
+    assert (f"{CHUNKS}_pkey", "p") in constraints(conn, CHUNKS)
+    assert index_names(conn, CHUNKS) == {f"{CHUNKS}_pkey", f"{CHUNKS}_page_id_idx"}
+
+
+def test_a_custom_primary_key_name_is_kept(conn: psycopg.Connection):
+    conn.execute(
+        f"ALTER TABLE docs.{CHUNKS} RENAME CONSTRAINT {CHUNKS}_pkey TO chunk_id_key"
+    )
+    conn.commit()
+    swap(conn)
+    assert ("chunk_id_key", "p") in constraints(conn, CHUNKS)
+
+
+def test_a_table_an_earlier_swap_left_without_a_primary_key_gets_it_back(
+    conn: psycopg.Connection,
+):
+    # What a swap did before: the same unique index, without the constraint.
+    conn.execute(f"ALTER TABLE docs.{CHUNKS} DROP CONSTRAINT {CHUNKS}_pkey")
+    conn.execute(f"CREATE UNIQUE INDEX {CHUNKS}_pkey ON docs.{CHUNKS} (id)")
+    conn.commit()
+    assert (f"{CHUNKS}_pkey", "p") not in constraints(conn, CHUNKS)
+    swap(conn)
+    assert (f"{CHUNKS}_pkey", "p") in constraints(conn, CHUNKS)

@@ -147,6 +147,17 @@ class DocumentImporter(ABC):
             ).fetchall()
         ]
 
+        # The replayed definition of the primary key index is a plain CREATE
+        # UNIQUE INDEX, so finalize_database adds the constraint back on it.
+        # A table that an earlier swap left without a primary key still has
+        # the unique index under the default name.
+        pkey = conn.execute(
+            "SELECT conname FROM pg_constraint "
+            "WHERE conrelid = to_regclass(%s) AND contype = 'p'",
+            [f"docs.{self.chunks_table}"],
+        ).fetchone()
+        self._chunks_pkey_name = pkey[0] if pkey else f"{self.chunks_table}_pkey"
+
         conn.execute(f"DROP TABLE IF EXISTS docs.{self.chunks_table}_tmp CASCADE")
         conn.execute(f"DROP TABLE IF EXISTS docs.{self.pages_table}_tmp CASCADE")
 
@@ -243,8 +254,39 @@ class DocumentImporter(ABC):
                     )
                 )
 
+            self._restore_chunks_primary_key(cur)
+
         conn.commit()
         print("Database finalized successfully.")
+
+    def _restore_chunks_primary_key(self, cur: psycopg.Cursor) -> None:
+        """Make the recreated unique index on the chunks table its primary key."""
+        cur.execute(
+            "SELECT 1 FROM pg_constraint "
+            "WHERE conrelid = to_regclass(%s) AND contype = 'p'",
+            [f"docs.{self.chunks_table}"],
+        )
+        if cur.fetchone() is not None:
+            return
+        cur.execute(
+            """
+            SELECT 1 FROM pg_index i
+            JOIN pg_class c ON c.oid = i.indexrelid
+            WHERE i.indrelid = to_regclass(%s) AND c.relname = %s AND i.indisunique
+            """,
+            [f"docs.{self.chunks_table}", self._chunks_pkey_name],
+        )
+        if cur.fetchone() is None:
+            return
+        cur.execute(
+            SQL(
+                "ALTER TABLE docs.{table} ADD CONSTRAINT {name} "
+                "PRIMARY KEY USING INDEX {name}"
+            ).format(
+                table=Identifier(self.chunks_table),
+                name=Identifier(self._chunks_pkey_name),
+            )
+        )
 
     # ------------------------------------------------------------------ #
     # Main loop                                                            #
