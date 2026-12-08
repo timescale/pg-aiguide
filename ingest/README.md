@@ -123,12 +123,14 @@ commit or tag in the `ref` input. The repo starts the workflow itself.
 
 `tsdbe` is ingested for each release: `timescale/enterprise` starts a run with
 the release tag. Its default branch has the docs of unreleased features, and
-this server is public, so a `tsdbe` run without `ref` fails, and neither the
-weekly run nor `source=all` includes `tsdbe`.
+this server is public, so a `tsdbe` run takes only a release tag
+(`refs/tags/vX.Y.Z` with an optional suffix such as `-beta`; not a branch, a
+commit or a `-alpha.N` test build), and neither the weekly run nor
+`source=all` includes `tsdbe`.
 
 `.github/scripts/plan_ingest.py` lists each docs repo: its repository, the
-paths to check out, the secret that can read it, and whether a run needs a
-`ref`.
+paths to check out, the secret that can read it, and, for a repo that is
+ingested per release, the pattern of its release tags.
 
 | Secret | Repo | Needs |
 | --- | --- | --- |

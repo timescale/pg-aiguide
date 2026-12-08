@@ -11,6 +11,7 @@ Keep the version lists here in step with the `source` enum in
 
 import argparse
 import json
+import re
 import sys
 
 # Slowest source last, so a mistake in a fast source shows up early.
@@ -29,17 +30,20 @@ VERSIONS_BY_SOURCE = {
 # Sources that `ingest/repo_docs.py` reads from a checkout of a docs repo.
 # `paths` is the sparse checkout: the content, and each file the source's
 # variables come from. `token_secret` names the secret that can read a private
-# repo. `needs_ref` marks a repo whose default branch must not be ingested: a
-# run names the commit or tag, and "all" leaves the source out. Keep this in
-# step with `ingest/markdown_repo/sources.py`.
+# repo. `release_tag` marks a repo whose default branch must not be ingested:
+# a run names a release tag that matches the pattern, and "all" leaves the
+# source out. Keep this in step with `ingest/markdown_repo/sources.py`.
 REPO_SOURCES = {
     "tsdbe": {
         "repository": "timescale/enterprise",
         "paths": ["docs/live/content", "docs/live/blume.config.ts"],
         "token_secret": "TSDBE_DOCS_READ_TOKEN",
         # The default branch has the docs of unreleased features, and this
-        # server is public. The enterprise repo starts a run for each release.
-        "needs_ref": True,
+        # server is public. The enterprise repo starts a run for each release
+        # (.github/workflows/docs-ingest.yml) with ref "refs/tags/<tag>". A
+        # release tag is v<year>.<month>.<patch> with a suffix such as -beta.
+        # A test build, vX.Y.Z-alpha.N, is not a release.
+        "release_tag": r"v\d+\.\d+\.\d+(?:-(?!alpha)[0-9A-Za-z]+)?",
     },
 }
 
@@ -47,8 +51,11 @@ REPO_SOURCES = {
 REPO_CHECKOUT_DIR = "source-docs"
 
 
-def build_entry(source: str, version: str) -> dict:
-    """Build one matrix entry for a source and version."""
+def build_entry(source: str, version: str, ref: str = "") -> dict:
+    """Build one matrix entry for a source and version.
+
+    The entry of a docs repo has the ref to check out; "" is the default branch.
+    """
     if source in REPO_SOURCES:
         repo = REPO_SOURCES[source]
         return {
@@ -59,6 +66,7 @@ def build_entry(source: str, version: str) -> dict:
             "repository": repo["repository"],
             "sparse_checkout": "\n".join(repo["paths"]),
             "token_secret": repo.get("token_secret", ""),
+            "ref": ref,
         }
     if source == "tiger":
         return {"source": source, "label": "tiger", "command": "tiger_docs.py"}
@@ -95,9 +103,31 @@ def resolve_versions(source: str, requested: list[str]) -> list[str]:
     return [v for v in supported if v in requested]
 
 
-def needs_ref(source: str) -> bool:
-    """True when a run of the source must name the commit or tag to ingest."""
-    return bool(REPO_SOURCES.get(source, {}).get("needs_ref"))
+def release_tag(source: str) -> str:
+    """The pattern of the release tags a run of the source must name, or ""."""
+    return REPO_SOURCES.get(source, {}).get("release_tag", "")
+
+
+def resolve_ref(source: str, ref: str) -> str:
+    """Return the ref to check out for a source, and reject a ref it cannot take.
+
+    A source with release tags takes only one of those, as "refs/tags/<tag>"
+    or "<tag>", and gets "refs/tags/<tag>": a bare name could also be a branch.
+    """
+    if ref and source not in REPO_SOURCES:
+        raise ValueError(f"source '{source}' does not take a ref")
+    pattern = release_tag(source)
+    if not pattern:
+        return ref
+    if not ref:
+        raise ValueError(f"source '{source}' needs a ref: the release tag to ingest")
+    tag = ref.removeprefix("refs/tags/")
+    if not re.fullmatch(pattern, tag):
+        raise ValueError(
+            f"source '{source}' ingests release tags only, such as "
+            f"refs/tags/v2026.12.0-beta, not '{ref}'"
+        )
+    return f"refs/tags/{tag}"
 
 
 def plan(source: str, versions: str, ref: str = "") -> list[dict]:
@@ -109,20 +139,15 @@ def plan(source: str, versions: str, ref: str = "") -> list[dict]:
             raise ValueError("versions cannot be combined with source 'all'")
         if ref:
             raise ValueError("ref cannot be combined with source 'all'")
-        sources = [s for s in SOURCE_ORDER if not needs_ref(s)]
+        sources = [s for s in SOURCE_ORDER if not release_tag(s)]
     elif source in VERSIONS_BY_SOURCE:
-        if ref and source not in REPO_SOURCES:
-            raise ValueError(f"source '{source}' does not take a ref")
-        if needs_ref(source) and not ref:
-            raise ValueError(
-                f"source '{source}' needs a ref: the commit or tag to ingest"
-            )
+        ref = resolve_ref(source, ref)
         sources = [source]
     else:
         raise ValueError(f"unknown source: {source}")
 
     return [
-        build_entry(s, version)
+        build_entry(s, version, ref)
         for s in sources
         for version in resolve_versions(s, requested)
     ]

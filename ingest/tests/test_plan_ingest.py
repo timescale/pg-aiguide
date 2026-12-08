@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 SCRIPT = Path(__file__).resolve().parents[2] / ".github" / "scripts" / "plan_ingest.py"
 
@@ -38,7 +39,7 @@ def test_all_leaves_out_tsdbe():
 
 
 def test_tsdbe_without_a_ref_fails():
-    with pytest.raises(ValueError, match="needs a ref"):
+    with pytest.raises(ValueError, match="needs a ref: the release tag"):
         plan_ingest.plan("tsdbe", "")
 
 
@@ -52,6 +53,7 @@ def test_tsdbe_with_a_release_tag_checks_out_the_enterprise_docs():
         "docs/live/blume.config.ts",
     ]
     assert entry["command"] == "repo_docs.py tsdbe --checkout ../source-docs"
+    assert entry["ref"] == TAG
 
 
 def test_a_ref_with_all_fails():
@@ -90,3 +92,50 @@ def test_the_command_line_prints_the_matrix_or_an_error():
     )
     assert bad.returncode == 1
     assert bad.stderr.startswith("Error: source 'tsdbe' needs a ref")
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "main",
+        "refs/heads/main",
+        "refs/heads/v2026.12.0-beta",
+        "v2026.12.x",
+        "refs/tags/hub/v1.6.0",
+        "refs/tags/v2026.12.0-alpha.3",
+        "refs/tags/v2026.12.0-alpha",
+        "refs/tags/v2026.12.0-beta;rm",
+        "refs/tags/v2026.12.0-beta\nmain",
+        "5ab959023b1c3e0f5d6e7a8b9c0d1e2f3a4b5c6d",
+        "5ab9590",
+    ],
+)
+def test_tsdbe_takes_only_a_release_tag(ref: str):
+    with pytest.raises(ValueError, match="release tags only"):
+        plan_ingest.plan("tsdbe", "", ref)
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "refs/tags/v2026.12.0-beta",
+        "refs/tags/v2026.11.16-beta",
+        "refs/tags/v2027.1.0",
+        "v2026.12.0-beta",
+    ],
+)
+def test_tsdbe_checks_out_the_release_tag(ref: str):
+    [entry] = plan_ingest.plan("tsdbe", "", ref)
+    # A bare tag gets refs/tags/, so a branch of the same name is never read.
+    assert entry["ref"] == "refs/tags/" + ref.removeprefix("refs/tags/")
+
+
+def test_the_workflow_checks_out_the_planned_ref():
+    workflow = yaml.safe_load(
+        (SCRIPT.parents[1] / "workflows" / "ingest-docs.yaml").read_text()
+    )
+    steps = workflow["jobs"]["ingest-dev"]["steps"]
+    [checkout] = [s for s in steps if s.get("if") == "matrix.repository"]
+    # inputs.ref would skip the check in plan_ingest.py.
+    assert checkout["with"]["ref"] == "${{ matrix.ref }}"
+    assert workflow["jobs"]["ingest-prod"]["steps"] == steps
