@@ -535,3 +535,18 @@ def test_an_import_after_an_export_with_a_trailing_comment_is_read(tmp_path: Pat
     text = 'export const a = 1; /* a\nnote */\nimport P from "./_p.mdx";\n\n<P />'
     page = tmp_path / "page.mdx"
     assert convert(text, page, tmp_path, MdxOptions()).markdown == "Partial text."
+
+
+def test_text_after_a_partial_that_ends_with_a_fence_goes_on_the_next_line(
+    tmp_path: Path,
+):
+    page = write_partials(tmp_path, {"_code.mdx": "```sql\nSELECT 1;\n```"})
+    text = (
+        'import Code from "./_code.mdx";\n\n<Code /> then continue.\n\n'
+        "- Item\n\n  <Code />, and more.\n\n## Next\n\nText."
+    )
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == (
+        "```sql\nSELECT 1;\n```\n then continue.\n\n"
+        "- Item\n\n  ```sql\n  SELECT 1;\n  ```\n  , and more.\n\n"
+        "## Next (#next)\n\nText."
+    )

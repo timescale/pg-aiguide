@@ -256,6 +256,12 @@ class _CodeMask:
         held = _MASK.fullmatch(first.strip())
         return bool(held) and "\n" in self._stored[int(held.group(1))][0]
 
+    def ends_with_block(self, text: str) -> bool:
+        """True when `text` ends with a held code block on its own line."""
+        last = text.rsplit("\n", 1)[-1]
+        held = _MASK.fullmatch(last.strip())
+        return bool(held) and "\n" in self._stored[int(held.group(1))][0]
+
     def unmask(
         self,
         text: str,
@@ -480,14 +486,20 @@ def _inline_partials(
     def indented(match: re.Match[str], content: str) -> str:
         # Keep the partial at the indent of the tag it replaces.
         line_start = match.string.rfind("\n", 0, match.start()) + 1
+        line_end = match.string.find("\n", match.end())
         lead = match.string[line_start : match.start()]
+        rest = match.string[match.end() : None if line_end < 0 else line_end]
+        indent = lead if not lead.strip() else " " * len(lead)
         if not lead.strip():
-            return textwrap.indent(content, lead).lstrip(" \t")
-        if mask.starts_with_block(content):
+            content = textwrap.indent(content, lead).lstrip(" \t")
+        elif mask.starts_with_block(content):
             # After a list marker ("1. <Q />"), a fence would not open a
             # block. It goes on the next line, at the indent of the item's
             # content.
-            return "\n" + textwrap.indent(content, " " * len(lead))
+            content = "\n" + textwrap.indent(content, indent)
+        if rest.strip() and mask.ends_with_block(content):
+            # Text after the tag would land on the closing fence line.
+            content += "\n" + indent
         return content
 
     def include(match: re.Match[str]) -> str:
