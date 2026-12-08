@@ -377,6 +377,8 @@ def _inline_partials(
         page: The file `text` comes from.
         parents: The files that include `page`, the page being converted first.
     """
+    # A reader never sees a comment, so a partial named in one is not read.
+    text = _HTML_COMMENT.sub("", _MDX_COMMENT.sub("", text))
     text, imports = _strip_esm(text)
     chain = (*parents, page.resolve())
 
@@ -763,8 +765,6 @@ def convert(text: str, page: Path, root: Path, options: MdxOptions) -> Document:
     mask = _CodeMask()
     body = mask.mask(body)
     body = _inline_partials(body, page, root, options, mask)
-    body = _MDX_COMMENT.sub("", body)
-    body = _HTML_COMMENT.sub("", body)
     body = _render_directives(body)
     body = _render_components(body, {**DEFAULT_COMPONENTS, **options.components})
     # After the components, so a variable in an attribute is replaced too.

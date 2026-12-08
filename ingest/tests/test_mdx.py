@@ -386,3 +386,27 @@ def test_a_byte_order_mark_before_the_frontmatter_is_ignored():
 def test_frontmatter_without_a_closing_line_names_the_file():
     with pytest.raises(ConversionError, match=r"/repo/page\.mdx: .*no closing ---"):
         markdown("---\ntitle: A\ndraft: true\n\nBody\n")
+
+
+@pytest.mark.parametrize(
+    "comment",
+    [
+        "{/* <include>./_gone.mdx</include> */}",
+        "<!-- <include>./_gone.mdx</include> -->",
+        "{/*\n<Gone />\n*/}",
+        "<!-- <Gone /> -->",
+    ],
+)
+def test_a_partial_in_a_comment_is_not_read(tmp_path: Path, comment: str):
+    page = write_partials(tmp_path, {"_part.mdx": f"Part.\n\n{comment}\n\nPart end."})
+    text = f'import Gone from "./_gone.mdx";\n\nGood prose.\n\n{comment}\n\n<include>./_part.mdx</include>'
+    assert convert(text, page, tmp_path, MdxOptions()).markdown == (
+        "Good prose.\n\nPart.\n\nPart end."
+    )
+    # Outside the comment, the same reference has to resolve.
+    live = comment.removeprefix("{/*").removeprefix("<!--")
+    live = live.removesuffix("*/}").removesuffix("-->")
+    with pytest.raises(ConversionError, match=r"_gone\.mdx not found"):
+        convert(
+            f'import Gone from "./_gone.mdx";\n\n{live}', page, tmp_path, MdxOptions()
+        )
