@@ -10,6 +10,7 @@ from ingest.markdown_repo.mdx import clean_heading
 from ingest.markdown_repo.source import RepoDocsSource, RepoPage, read_pages
 from ingest.models import Page, PageSource
 from ingest.utils.fences import FenceTracker
+from ingest.utils.locking import acquire_ingest_lock
 
 # A run that would drop more than this share of the stored pages stops, so a
 # bad checkout or a moved content directory cannot empty the docs.
@@ -102,9 +103,24 @@ class MarkdownRepoImporter(DocumentImporter):
         }
         print(f"Loaded {len(self._stored_embeddings)} stored embeddings to reuse.")
 
+    def init_database(self, conn: psycopg.Connection) -> None:
+        # Read the stored docs under the ingest lock, so a run that waited for
+        # another one checks and reuses what that run wrote. The lock is a
+        # session lock, and nothing releases it before the connection closes,
+        # so it holds through the swap. `super().init_database` takes it again,
+        # which Postgres counts but does not wait on.
+        acquire_ingest_lock(conn, self.pages_table)
+        if not self.allow_page_loss:
+            self._check_page_loss(conn)
+        if self.reuse_embeddings:
+            self._load_stored_embeddings(conn)
+        conn.commit()
+        super().init_database(conn)
+
     def run(self, conn: psycopg.Connection) -> None:
         # Convert every page before the first write, so a page that fails to
-        # convert stops the run with the stored docs untouched.
+        # convert stops the run with the stored docs untouched. Conversion
+        # needs no lock.
         self.pages = list(read_pages(self.source, self.checkout))
         if not self.pages:
             raise RuntimeError(
@@ -112,12 +128,6 @@ class MarkdownRepoImporter(DocumentImporter):
                 f"{self.checkout / self.source.content_dir}"
             )
         print(f"Read {len(self.pages)} pages from {self.checkout}.")
-
-        if not self.allow_page_loss:
-            self._check_page_loss(conn)
-        if self.reuse_embeddings:
-            self._load_stored_embeddings(conn)
-        conn.commit()
 
         super().run(conn)
         print(

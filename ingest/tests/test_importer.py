@@ -49,15 +49,20 @@ def staged(monkeypatch: pytest.MonkeyPatch) -> list[FakeConn]:
     """Replace the shared run, which writes the tables, with a recorder."""
     runs: list[FakeConn] = []
 
-    def run(_self, conn: FakeConn) -> None:
-        conn.calls.append("stage and swap")
+    def init_database(_self, conn: FakeConn) -> None:
+        conn.calls.append("stage")
+
+    def run(self, conn: FakeConn) -> None:
+        self.init_database(conn)
+        conn.calls.append("insert and swap")
         runs.append(conn)
 
+    monkeypatch.setattr(DocumentImporter, "init_database", init_database)
     monkeypatch.setattr(DocumentImporter, "run", run)
     return runs
 
 
-def test_a_run_reads_the_stored_docs_and_then_runs_the_shared_import(
+def test_a_run_reads_the_stored_docs_under_the_ingest_lock(
     source: RepoDocsSource, checkout: Path, staged: list[FakeConn]
 ):
     conn = FakeConn(stored_pages=3, stored_chunks=[("text", "[1,2]")])
@@ -65,9 +70,14 @@ def test_a_run_reads_the_stored_docs_and_then_runs_the_shared_import(
     importer.run(conn)  # type: ignore[arg-type]
     assert len(importer.pages) == 3
     assert staged == [conn]
-    assert conn.calls[-1] == "stage and swap"
-    assert "count pages" in conn.calls
-    assert "load embeddings" in conn.calls
+    assert conn.calls == [
+        "lock",
+        "count pages",
+        "load embeddings",
+        "commit",
+        "stage",
+        "insert and swap",
+    ]
     assert importer._stored_embeddings == {_content_key("text"): "[1,2]"}
 
 
