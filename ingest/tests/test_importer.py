@@ -14,6 +14,7 @@ from ingest.document_importer import (
 )
 from ingest.markdown_repo.importer import MarkdownRepoImporter, _content_key
 from ingest.markdown_repo.source import RepoDocsSource
+from ingest.models import Page, PageSource
 
 
 class FakeResult:
@@ -278,6 +279,63 @@ def test_embed_many_of_no_chunks_builds_no_client(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(document_importer, "make_openai_client", no_client)
     importer = OnePageImporter("latest", "example_pages", "example_chunks")
     assert importer.embed_many([]) == []
+
+
+class TwoPageImporter(DocumentImporter):
+    """Runs the real page loop, and records each chunk row instead of writing it."""
+
+    def __init__(self):
+        super().__init__("latest", "example_pages", "example_chunks")
+        self.rows: list[tuple[str, str, Any]] = []
+
+    def get_pages(self):
+        # Bodies of different lengths, so each chunk gets a different vector.
+        for name, lines in [
+            ("one", ["# A", "a " * 20, "## B", "b " * 30, "## C", "c " * 40]),
+            ("two", ["# D", "d " * 50]),
+        ]:
+            page = Page(id=0, version="latest", url=name, domain="d", filename=name)
+            yield PageSource(page=page, lines=lines, with_headings=True)
+
+    def init_database(self, _conn):
+        pass
+
+    def finalize_database(self, _conn):
+        pass
+
+    def insert_page(self, _conn, _page):
+        pass
+
+    def update_page_stats(self, _conn, _page):
+        pass
+
+    def insert_chunk(self, _conn, page, chunk, embedding):
+        self.rows.append((page.filename, chunk.content, embedding))
+
+
+def test_run_embeds_each_page_in_one_request_and_stores_each_vector_with_its_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    api = FakeEmbeddings()
+    clients: list[SimpleNamespace] = []
+
+    def make_client() -> SimpleNamespace:
+        clients.append(SimpleNamespace(embeddings=api))
+        return clients[-1]
+
+    monkeypatch.setattr(document_importer, "make_openai_client", make_client)
+    importer = TwoPageImporter()
+    importer.run(FakeConn())  # type: ignore[arg-type]
+
+    contents = [content for _, content, _ in importer.rows]
+    assert len(contents) == 4
+    assert len({len(content) for content in contents}) == 4  # vectors all differ
+    assert importer.rows == [
+        (page, content, [float(len(content))]) for page, content, _ in importer.rows
+    ]
+    assert [page for page, _, _ in importer.rows] == ["one"] * 3 + ["two"]
+    assert api.requests == [contents[:3], contents[3]]
+    assert len(clients) == 1
 
 
 def test_embedding_batches_stay_under_the_limits_of_one_request():
