@@ -20,6 +20,10 @@ The conversion keeps the text a reader sees and drops the rest:
 
 Fenced code blocks and inline code are set aside first and put back last, so
 nothing above changes code.
+
+A page that would silently lose content raises `ConversionError`: its
+frontmatter is not valid YAML, or a Markdown partial it uses is missing,
+outside the repo, includes itself or nests too deep.
 """
 
 import re
