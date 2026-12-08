@@ -1,0 +1,92 @@
+"""Tests for .github/scripts/plan_ingest.py, which plans the ingest workflow."""
+
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[2] / ".github" / "scripts" / "plan_ingest.py"
+
+
+def _load_plan_ingest():
+    spec = importlib.util.spec_from_file_location("plan_ingest", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+plan_ingest = _load_plan_ingest()
+TAG = "refs/tags/v2026.12.0-beta"
+
+
+def labels(entries: list[dict]) -> list[str]:
+    return [e["label"] for e in entries]
+
+
+def test_all_leaves_out_tsdbe():
+    entries = plan_ingest.plan("all", "")
+    assert "tsdbe" not in [e["source"] for e in entries]
+    assert labels(entries) == [
+        "tiger",
+        *(f"postgis {v}" for v in plan_ingest.POSTGIS_VERSIONS),
+        *(f"postgres {v}" for v in plan_ingest.POSTGRES_VERSIONS),
+    ]
+
+
+def test_tsdbe_without_a_ref_fails():
+    with pytest.raises(ValueError, match="needs a ref"):
+        plan_ingest.plan("tsdbe", "")
+
+
+def test_tsdbe_with_a_release_tag_checks_out_the_enterprise_docs():
+    [entry] = plan_ingest.plan("tsdbe", "", TAG)
+    assert entry["source"] == "tsdbe"
+    assert entry["repository"] == "timescale/enterprise"
+    assert entry["token_secret"] == "TSDBE_DOCS_READ_TOKEN"
+    assert entry["sparse_checkout"].split("\n") == [
+        "docs/live/content",
+        "docs/live/blume.config.ts",
+    ]
+    assert entry["command"] == "repo_docs.py tsdbe --checkout ../source-docs"
+
+
+def test_a_ref_with_all_fails():
+    with pytest.raises(ValueError, match="ref cannot be combined"):
+        plan_ingest.plan("all", "", TAG)
+
+
+@pytest.mark.parametrize("source", ["tiger", "postgres", "postgis"])
+def test_a_ref_with_a_source_that_is_not_a_docs_repo_fails(source: str):
+    with pytest.raises(ValueError, match="does not take a ref"):
+        plan_ingest.plan(source, "", TAG)
+
+
+def test_versions_are_checked_and_kept_in_order():
+    assert labels(plan_ingest.plan("postgres", "18, 16")) == [
+        "postgres 16",
+        "postgres 18",
+    ]
+    with pytest.raises(ValueError, match="unknown postgres version"):
+        plan_ingest.plan("postgres", "9")
+    with pytest.raises(ValueError, match="does not take versions"):
+        plan_ingest.plan("tsdbe", "1", TAG)
+
+
+def test_the_command_line_prints_the_matrix_or_an_error():
+    ok = subprocess.run(
+        [sys.executable, SCRIPT, "--source", "tsdbe", "--ref", TAG],
+        capture_output=True,
+        text=True,
+    )
+    assert ok.returncode == 0
+    assert [e["source"] for e in json.loads(ok.stdout)] == ["tsdbe"]
+
+    bad = subprocess.run(
+        [sys.executable, SCRIPT, "--source", "tsdbe"], capture_output=True, text=True
+    )
+    assert bad.returncode == 1
+    assert bad.stderr.startswith("Error: source 'tsdbe' needs a ref")
