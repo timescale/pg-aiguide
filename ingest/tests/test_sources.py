@@ -262,3 +262,51 @@ def test_a_glossary_entry_that_is_not_read_stops_the_run(
     tiger_checkout(tmp_path, data)
     with pytest.raises(ValueError, match=rf"glossary-data\.ts: .*{error}"):
         list(read_pages(TIGER, tmp_path))
+
+
+def test_hero_get_started_cards_become_links(tmp_path: Path):
+    # The shape of the cards on src/content/docs/index.mdx.
+    tiger_checkout(tmp_path)
+    (tmp_path / "src/content/docs/index.mdx").write_text(
+        """---
+title: Home
+---
+
+import HeroGetStartedCard from "@components/HeroGetStartedCard.astro";
+
+<div class="splash-hero-cards">
+  <HeroGetStartedCard
+    variant="cloud"
+    title="Run on Tiger Cloud"
+    description="Our fully managed service on AWS and Azure."
+    ctaText="Start with Cloud"
+    href="/get-started/quickstart/quickstart-5-minutes"
+  />
+  <HeroGetStartedCard
+    variant="enterprise"
+    title="Run TimescaleDB Enterprise"
+    description="Deploy on infrastructure you control."
+    ctaText="Start with Enterprise"
+    href="https://enterprise.tigerdata.com/docs"
+  />
+</div>
+"""
+    )
+    home = next(p for p in read_pages(TIGER, tmp_path) if p.title == "Home")
+    assert home.markdown.split("\n")[1:3] == [
+        "  - [Run on Tiger Cloud]"
+        "(https://www.tigerdata.com/docs/get-started/quickstart/quickstart-5-minutes)"
+        ": Our fully managed service on AWS and Azure.",
+        "  - [Run TimescaleDB Enterprise](https://enterprise.tigerdata.com/docs)"
+        ": Deploy on infrastructure you control.",
+    ]
+
+
+def test_a_related_content_card_without_a_link_or_description(tmp_path: Path):
+    tiger_checkout(tmp_path)
+    page = tmp_path / "src/content/docs/a.mdx"
+    page.write_text('<RelatedContentCard title="Hypertables" />\n')
+    options = TIGER.mdx_options(tmp_path)
+    assert convert(page.read_text(), page, tmp_path, options).markdown == (
+        "- Hypertables"
+    )

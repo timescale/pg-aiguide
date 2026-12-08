@@ -9,7 +9,7 @@ import textwrap
 from collections.abc import Mapping
 from pathlib import Path
 
-from ingest.markdown_repo.mdx import Attrs, ComponentHandler
+from ingest.markdown_repo.mdx import DEFAULT_COMPONENTS, Attrs, ComponentHandler
 from ingest.markdown_repo.source import RepoDocsSource
 from ingest.markdown_repo.ts_constants import read_object_array, read_string_constants
 
@@ -115,10 +115,12 @@ def _prerequisites(_attrs: Attrs, inner: str) -> str:
     return f"**Prerequisites**\n\n{textwrap.dedent(inner).strip()}"
 
 
-def _related_card(attrs: Attrs, _inner: str) -> str:
-    link = f"[{attrs.get('title')}]({attrs.get('href')})"
+def _described_card(attrs: Attrs, inner: str) -> str:
+    """A card whose text is its `description` attribute: a titled link."""
     description = attrs.get("description")
-    return f"- {link}: {description}" if isinstance(description, str) else f"- {link}"
+    if not inner.strip() and isinstance(description, str):
+        inner = description
+    return DEFAULT_COMPONENTS["Card"](attrs, inner)
 
 
 # Tiger Data docs: timescale/Tiger-Data-Docs, an Astro Starlight site. The
@@ -138,7 +140,9 @@ TIGER = RepoDocsSource(
     components={
         "SinceRelease": _since_release,
         "Prerequisites": _prerequisites,
-        "RelatedContentCard": _related_card,
+        "RelatedContentCard": _described_card,
+        # The three deployment choices on the landing page.
+        "HeroGetStartedCard": _described_card,
         "CommunityBadge": lambda _attrs, _inner: "Community.",
         # The script of the docs testing tool, which a reader never sees.
         "TestPlan": lambda _attrs, _inner: "",
