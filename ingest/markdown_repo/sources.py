@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ingest.markdown_repo.mdx import Attrs, ComponentHandler
 from ingest.markdown_repo.source import RepoDocsSource
-from ingest.markdown_repo.ts_constants import read_string_constants
+from ingest.markdown_repo.ts_constants import read_object_array, read_string_constants
 
 _BLUME_CONFIG = "docs/live/blume.config.ts"
 _BLUME_VARIABLES = re.compile(r"^\s*variables:\s*\{(.*?)\}", re.DOTALL | re.MULTILINE)
@@ -47,13 +47,7 @@ TSDBE = RepoDocsSource(
 
 _TIGER_CONSTANTS = "src/constants.ts"
 _TIGER_GLOSSARY = "src/lib/glossary-data.ts"
-_GLOSSARY_TERM = re.compile(
-    r"""\{\s*term:\s*"((?:[^"\\]|\\.)*)",\s*definition:\s*"((?:[^"\\]|\\.)*)",
-        \s*category:\s*"((?:[^"\\]|\\.)*)",?\s*\}""",
-    re.VERBOSE,
-)
-# Where an entry starts, to check that the pattern read each one.
-_GLOSSARY_ENTRY = re.compile(r'\{\s*term:\s*"')
+_GLOSSARY_FIELDS = ("term", "definition", "category")
 _RELEASE_MODES = {
     "early_access": "Early access",
     "tech_preview": "Tech preview",
@@ -83,23 +77,28 @@ def tiger_data_components(checkout: Path) -> Mapping[str, ComponentHandler]:
 
     Each glossary term is an H2, so it is a section of its own next to the
     other terms, as on the site, where each term card has its own anchor.
-    Raises ValueError when the data file has an entry the pattern cannot read,
-    so a change of its format cannot silently empty the glossary.
+    Raises ValueError when an entry of the data file is not read: one that is
+    not an object, or has no string term, definition or category. A change of
+    the file's format then stops the run instead of dropping terms.
     """
-    unescape = lambda text: re.sub(r"\\(.)", r"\1", text)  # noqa: E731
     path = checkout / _TIGER_GLOSSARY
-    data = path.read_text("utf-8")
-    terms = _GLOSSARY_TERM.findall(data)
-    entries = len(_GLOSSARY_ENTRY.findall(data))
-    if not terms or len(terms) != entries:
-        raise ValueError(
-            f"{path}: read {len(terms)} of {entries} glossary entries. Each entry "
-            'must be { term: "...", definition: "...", category: "..." }.'
+    entries = read_object_array(path, "glossaryTerms")
+    if not entries:
+        raise ValueError(f"{path}: the glossaryTerms array has no entries")
+    sections = []
+    for number, entry in enumerate(entries, start=1):
+        label = f"entry {number}"
+        if isinstance(entry.get("term"), str):
+            label += f" ({entry['term']})"
+        for name in _GLOSSARY_FIELDS:
+            if name not in entry:
+                raise ValueError(f"{path}: glossary {label} has no {name}")
+            if entry[name] is None:
+                raise ValueError(f"{path}: glossary {label}: {name} is not a string")
+        sections.append(
+            f"## {entry['term']}\n\n{entry['category']}: {entry['definition']}"
         )
-    glossary = "\n\n".join(
-        f"## {unescape(term)}\n\n{unescape(category)}: {unescape(definition)}"
-        for term, definition, category in terms
-    )
+    glossary = "\n\n".join(sections)
     return {"GlossaryContent": lambda _attrs, _inner: glossary}
 
 

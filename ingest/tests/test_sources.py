@@ -203,17 +203,62 @@ def test_a_glossary_entry_can_end_with_a_comma(tmp_path: Path):
     assert handler({}, "") == "## ACID\n\nPostgreSQL: a set of properties."
 
 
-@pytest.mark.parametrize(
-    "data",
-    [
-        "export const glossaryTerms: GlossaryTerm[] = [];\n",
-        # An entry in another field order is not read.
-        GLOSSARY_DATA.replace(
-            '{ term: "ACID", definition:', '{ term: "ACID", category: "x", definition:'
+def glossary(entries: str) -> str:
+    return f"export const glossaryTerms: GlossaryTerm[] = [\n{entries}\n];\n"
+
+
+def test_glossary_entries_are_read_in_any_field_order_and_quoting(tmp_path: Path):
+    tiger_checkout(
+        tmp_path,
+        glossary(
+            """  { term: "ACID", definition: "a set of properties.", category: "PostgreSQL" },
+  { category: "Storage", definition: "a column store.", term: "Hypercore" },
+  { term: 'The "B" tree', definition: 'a tree.', category: 'PostgreSQL' },
+  { "term": "Chunk", "definition": "a part.", "category": "TimescaleDB" },
+  {
+    // A comment before the term.
+    term: `Delta`, /* and one after */ definition: "a change.", category: "x",
+  },
+  { term: "Don't", definition: "say \\"never\\".", category: "x" },"""
         ),
+    )
+    handler = tiger_data_components(tmp_path)["GlossaryContent"]
+    assert handler({}, "") == (
+        "## ACID\n\nPostgreSQL: a set of properties.\n\n"
+        "## Hypercore\n\nStorage: a column store.\n\n"
+        '## The "B" tree\n\nPostgreSQL: a tree.\n\n'
+        "## Chunk\n\nTimescaleDB: a part.\n\n"
+        "## Delta\n\nx: a change.\n\n"
+        '## Don\'t\n\nx: say "never".'
+    )
+
+
+@pytest.mark.parametrize(
+    ("data", "error"),
+    [
+        ("export const glossaryTerms: GlossaryTerm[] = [];\n", "has no entries"),
+        ("export const other = [];\n", "no glossaryTerms array"),
+        (
+            glossary(
+                '  { term: "A", definition: "a.", category: "x" },\n  { term: "B", definition: "b." },'
+            ),
+            r"entry 2 \(B\) has no category",
+        ),
+        (
+            glossary('  { term: "A", definition: DEFINITION, category: "x" },'),
+            r"entry 1 \(A\): definition is not a string",
+        ),
+        (
+            glossary('  { term: `A ${x}`, definition: "a.", category: "x" },'),
+            "entry 1: term is not a string",
+        ),
+        (glossary("  ...moreTerms,"), "entry 1 is not an object"),
+        (glossary('  { term: "A", definition: "a.", category: "x" '), "ends early"),
     ],
 )
-def test_a_glossary_the_pattern_cannot_read_stops_the_run(tmp_path: Path, data: str):
+def test_a_glossary_entry_that_is_not_read_stops_the_run(
+    tmp_path: Path, data: str, error: str
+):
     tiger_checkout(tmp_path, data)
-    with pytest.raises(ValueError, match=r"glossary-data\.ts: read \d of \d glossary"):
+    with pytest.raises(ValueError, match=rf"glossary-data\.ts: .*{error}"):
         list(read_pages(TIGER, tmp_path))

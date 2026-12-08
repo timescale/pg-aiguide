@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from ingest.markdown_repo.ts_constants import read_string_constants
+from ingest.markdown_repo.ts_constants import read_object_array, read_string_constants
 
 
 def test_string_constants_are_read_with_their_interpolations(tmp_path: Path):
@@ -29,3 +29,20 @@ export const UNKNOWN = `${MISSING} x`;
         "SHORT": "Tiger",
         "UNKNOWN": "${MISSING} x",
     }
+
+
+def test_an_array_of_objects_is_read_whatever_the_values_hold(tmp_path: Path):
+    module = tmp_path / "data.ts"
+    module.write_text(
+        """import x from "y";
+export const items: Item[] = [
+  { a: "has , and } and ]", b: { nested: [1, 2] }, c: fn("x"), },
+  { 'd': 'it\\'s', "e": `tick`, },
+];
+export const after = [{ f: "not read" }];
+"""
+    )
+    assert read_object_array(module, "items") == [
+        {"a": "has , and } and ]", "b": None, "c": None},
+        {"d": "it's", "e": "tick"},
+    ]
