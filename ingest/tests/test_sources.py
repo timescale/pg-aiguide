@@ -1,5 +1,7 @@
 from pathlib import Path, PurePosixPath
 
+import pytest
+from ingest.markdown_repo.importer import MarkdownRepoImporter
 from ingest.markdown_repo.mdx import MdxOptions, convert
 from ingest.markdown_repo.source import read_pages
 from ingest.markdown_repo.sources import (
@@ -9,6 +11,7 @@ from ingest.markdown_repo.sources import (
     tiger_data_components,
     tiger_variables,
 )
+from ingest.utils.chunking import chunk_markdown_lines
 
 
 def test_blume_variables_are_read_from_the_config(tmp_path: Path):
@@ -93,8 +96,8 @@ def test_the_tiger_glossary_is_read_from_its_data_file(tmp_path: Path):
     )
     handler = tiger_data_components(tmp_path)["GlossaryContent"]
     assert handler({}, "") == (
-        '### ACID\n\nPostgreSQL: a set of "properties".\n\n'
-        "### Chunk\n\nTimescaleDB: a partition of a hypertable."
+        '## ACID\n\nPostgreSQL: a set of "properties".\n\n'
+        "## Chunk\n\nTimescaleDB: a partition of a hypertable."
     )
 
 
@@ -133,7 +136,8 @@ def tiger_checkout(root: Path, glossary_data: str = GLOSSARY_DATA) -> Path:
         "src/content/docs/learn/glossary.mdx": (
             '---\ntitle: "Glossary"\n---\n\n'
             'import { GlossaryContent } from "@components/Glossary";\n\n'
-            "This glossary defines technical terms.\n\n"
+            "This glossary defines technical terms, concepts, and terminology used in "
+            "Tiger Data documentation and the database industry.\n\n"
             "<GlossaryContent client:load />\n"
         ),
     }.items():
@@ -146,7 +150,7 @@ def test_the_glossary_page_has_every_term_in_order(tmp_path: Path):
     [page] = read_pages(TIGER, tiger_checkout(tmp_path))
     assert page.url == "https://www.tigerdata.com/docs/learn/glossary"
     lines = page.markdown.split("\n")
-    assert lines[0] == "This glossary defines technical terms."
+    assert lines[0].startswith("This glossary defines technical terms,")
     terms = [line.lstrip("#").strip() for line in lines if line.startswith("#")]
     assert terms == [
         "ACL (Access Control List) (#acl-access-control-list)",
@@ -154,3 +158,62 @@ def test_the_glossary_page_has_every_term_in_order(tmp_path: Path):
         "Query planner/optimizer (#query-planneroptimizer)",
     ]
     assert "Security: a table that tells" in page.markdown
+
+
+def test_glossary_terms_are_sections_next_to_each_other(tmp_path: Path):
+    importer = MarkdownRepoImporter(TIGER, tiger_checkout(tmp_path))
+    importer.pages = list(read_pages(TIGER, tmp_path))
+    [page] = importer.get_pages()
+    chunks = chunk_markdown_lines(
+        page.lines,
+        initial_header=page.initial_header,
+        initial_header_path=page.initial_header_path,
+        with_headings=page.with_headings,
+        heading_clean=page.heading_clean,
+        fences=page.fences,
+    )
+    assert [c.header_path for c in chunks] == [
+        ["Glossary"],
+        ["Glossary", "ACL (Access Control List) (#acl-access-control-list)"],
+        ["Glossary", "ACID (#acid)"],
+        ["Glossary", "Query planner/optimizer (#query-planneroptimizer)"],
+    ]
+    # The breadcrumb of a term is the page, not the term before it.
+    assert chunks[2].content.startswith("# Glossary\n\n## ACID\n\nPostgreSQL: ")
+    assert [importer.chunk_url(page.page, c) for c in chunks[1:]] == [
+        "https://www.tigerdata.com/docs/learn/glossary#acl-access-control-list",
+        "https://www.tigerdata.com/docs/learn/glossary#acid",
+        "https://www.tigerdata.com/docs/learn/glossary#query-planneroptimizer",
+    ]
+
+
+def test_a_glossary_entry_can_end_with_a_comma(tmp_path: Path):
+    tiger_checkout(
+        tmp_path,
+        """export const glossaryTerms: GlossaryTerm[] = [
+  {
+    term: "ACID",
+    definition: "a set of properties.",
+    category: "PostgreSQL",
+  },
+];
+""",
+    )
+    handler = tiger_data_components(tmp_path)["GlossaryContent"]
+    assert handler({}, "") == "## ACID\n\nPostgreSQL: a set of properties."
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        "export const glossaryTerms: GlossaryTerm[] = [];\n",
+        # An entry in another field order is not read.
+        GLOSSARY_DATA.replace(
+            '{ term: "ACID", definition:', '{ term: "ACID", category: "x", definition:'
+        ),
+    ],
+)
+def test_a_glossary_the_pattern_cannot_read_stops_the_run(tmp_path: Path, data: str):
+    tiger_checkout(tmp_path, data)
+    with pytest.raises(ValueError, match=r"glossary-data\.ts: read \d of \d glossary"):
+        list(read_pages(TIGER, tmp_path))

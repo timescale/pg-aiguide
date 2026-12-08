@@ -49,9 +49,11 @@ _TIGER_CONSTANTS = "src/constants.ts"
 _TIGER_GLOSSARY = "src/lib/glossary-data.ts"
 _GLOSSARY_TERM = re.compile(
     r"""\{\s*term:\s*"((?:[^"\\]|\\.)*)",\s*definition:\s*"((?:[^"\\]|\\.)*)",
-        \s*category:\s*"((?:[^"\\]|\\.)*)"\s*\}""",
+        \s*category:\s*"((?:[^"\\]|\\.)*)",?\s*\}""",
     re.VERBOSE,
 )
+# Where an entry starts, to check that the pattern read each one.
+_GLOSSARY_ENTRY = re.compile(r'\{\s*term:\s*"')
 _RELEASE_MODES = {
     "early_access": "Early access",
     "tech_preview": "Tech preview",
@@ -77,11 +79,25 @@ def tiger_variables(checkout: Path) -> Mapping[str, str]:
 
 
 def tiger_data_components(checkout: Path) -> Mapping[str, ComponentHandler]:
-    """Handlers for the components that render a data file of the repo."""
+    """Handlers for the components that render a data file of the repo.
+
+    Each glossary term is an H2, so it is a section of its own next to the
+    other terms, as on the site, where each term card has its own anchor.
+    Raises ValueError when the data file has an entry the pattern cannot read,
+    so a change of its format cannot silently empty the glossary.
+    """
     unescape = lambda text: re.sub(r"\\(.)", r"\1", text)  # noqa: E731
-    terms = _GLOSSARY_TERM.findall((checkout / _TIGER_GLOSSARY).read_text("utf-8"))
+    path = checkout / _TIGER_GLOSSARY
+    data = path.read_text("utf-8")
+    terms = _GLOSSARY_TERM.findall(data)
+    entries = len(_GLOSSARY_ENTRY.findall(data))
+    if not terms or len(terms) != entries:
+        raise ValueError(
+            f"{path}: read {len(terms)} of {entries} glossary entries. Each entry "
+            'must be { term: "...", definition: "...", category: "..." }.'
+        )
     glossary = "\n\n".join(
-        f"### {unescape(term)}\n\n{unescape(category)}: {unescape(definition)}"
+        f"## {unescape(term)}\n\n{unescape(category)}: {unescape(definition)}"
         for term, definition, category in terms
     )
     return {"GlossaryContent": lambda _attrs, _inner: glossary}
