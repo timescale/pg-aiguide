@@ -14,12 +14,19 @@ on:
         required: false
         default: "all"
         options:
+          # Every source but tsdbe, which is ingested per release.
           - all
           - tiger
+          - tsdbe
           - postgres
           - postgis
       versions:
         description: "Versions, comma separated (e.g. 17 or 3.5,3.6). Empty means every version of the source. Not valid with 'all'."
+        type: string
+        required: false
+        default: ""
+      ref:
+        description: "Release tag of the docs repo to ingest. Required for tsdbe, which takes only a release tag (refs/tags/vX.Y.Z or refs/tags/vX.Y.Z-beta, not -alpha.N), e.g. refs/tags/v2026.12.0-beta. Not valid with 'all', postgres or postgis."
         type: string
         required: false
         default: ""
@@ -33,11 +40,14 @@ on:
           - dev
           - prod
 
-# Ingests of one source overwrite each other's _tmp tables, so only one run of
-# this workflow may proceed at a time. The ingest also takes a database lock,
-# which covers runs started outside of Actions.
+# One run per source at a time. A docs repo starts a run itself, and GitHub
+# keeps only the newest waiting run of a group, so a group per source means
+# the newest commit or tag of a repo is the one that waits, and no other
+# source's run is dropped. The ingest also takes a database lock per source,
+# which orders the runs that Actions does not: a run started outside Actions,
+# or the weekly "all" run and a run of one of its sources.
 concurrency:
-  group: ingest-docs
+  group: ingest-docs-${{ inputs.source || 'all' }}
   cancel-in-progress: false
 
 jobs:
@@ -51,10 +61,13 @@ jobs:
 
       - name: Build matrix
         id: plan
+        env:
+          REF: ${{ inputs.ref }}
         run: |
           matrix="$(python3 .github/scripts/plan_ingest.py \
             --source '${{ inputs.source || 'all' }}' \
-            --versions '${{ inputs.versions }}')"
+            --versions '${{ inputs.versions }}' \
+            --ref "$REF")"
           echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
           echo "Planned ingest jobs:" >> "$GITHUB_STEP_SUMMARY"
           echo "${matrix}" | python3 -c \
@@ -108,6 +121,21 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y docbook-xml docbook-xsl libxml2-utils xsltproc fop
+
+      # A docs repo source reads its pages from a checkout of that repo.
+      # A private repo needs the secret that plan_ingest.py names for it.
+      - name: Check out ${{ matrix.repository }}
+        if: matrix.repository
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ matrix.repository }}
+          # The ref plan_ingest.py checked, such as refs/tags/v2026.12.0-beta.
+          ref: ${{ matrix.ref }}
+          path: source-docs
+          token: ${{ matrix.token_secret && secrets[matrix.token_secret] || github.token }}
+          sparse-checkout: ${{ matrix.sparse_checkout }}
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       - name: Ingest ${{ matrix.label }}
         run: uv run python ${{ matrix.command }}

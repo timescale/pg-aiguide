@@ -273,6 +273,7 @@ Once installed, pg-aiguide can answer Postgres questions or design schemas.
   Unified search tool supporting semantic (vector similarity) and keyword (BM25) search across multiple documentation sources:
   - `postgres` - Official PostgreSQL manual, scoped by version
   - `tiger` - Tiger Data's documentation (TimescaleDB and ecosystem)
+  - `tsdbe` - TimescaleDB Enterprise documentation (the self-hosted console)
   - `postgis` - PostGIS spatial extension documentation
 
 ### Skills (AI-Optimized Best Practices)

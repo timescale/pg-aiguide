@@ -13,12 +13,13 @@
  * sources (postgres_17, postgis_3.5) use their base source in ids.
  */
 
-export const DOC_SOURCES = ['tiger', 'postgres', 'postgis'] as const;
+export const DOC_SOURCES = ['tiger', 'tsdbe', 'postgres', 'postgis'] as const;
 
 export type DocSource = (typeof DOC_SOURCES)[number];
 
 const ENTITY_PREFIXES: Record<DocSource, string> = {
   tiger: 'timescale',
+  tsdbe: 'tsdbe',
   postgres: 'postgres',
   postgis: 'postgis',
 };
@@ -105,8 +106,7 @@ export const sourceOfUrl = (url: string): DocSource | null => {
   } catch {
     return null;
   }
-  // Enterprise docs are not ingested here.
-  if (host === 'enterprise.tigerdata.com') return null;
+  if (host === 'enterprise.tigerdata.com') return 'tsdbe';
   if (host.endsWith('tigerdata.com') || host.endsWith('timescale.com'))
     return 'tiger';
   if (host.endsWith('postgresql.org')) return 'postgres';
