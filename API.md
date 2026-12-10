@@ -15,7 +15,7 @@ Unified search tool for documentation using **semantic** (vector similarity), **
 ```jsonc
 {
   // required — corpus and optional version in one enum value:
-  //   "tiger" | "tsdbe" | "postgres_14" … "postgres_18" | "postgis_3.3" … "postgis_3.6"
+  //   "tiger" | "tsdbe" | "postgres_14" … "postgres_19" | "postgis_3.3" … "postgis_3.6"
   "source": "postgres_17",
   "query": "How do I create an index?", // required
   "limit": 20, // optional; default 20 if omitted or null

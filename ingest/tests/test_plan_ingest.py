@@ -38,6 +38,12 @@ def test_all_leaves_out_tsdbe():
     ]
 
 
+def test_postgres_19_is_in_the_weekly_and_manual_plans():
+    assert "postgres 19" in labels(plan_ingest.plan("all", ""))
+    [entry] = plan_ingest.plan("postgres", "19")
+    assert entry["command"] == "postgres_docs.py 19"
+
+
 def test_tsdbe_without_a_ref_fails():
     with pytest.raises(ValueError, match="needs a ref: the release tag"):
         plan_ingest.plan("tsdbe", "")

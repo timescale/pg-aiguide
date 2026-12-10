@@ -41,6 +41,7 @@ const inputSchema = {
       'postgres_16',
       'postgres_17',
       'postgres_18',
+      'postgres_19',
       'postgis_3.3',
       'postgis_3.4',
       'postgis_3.5',
