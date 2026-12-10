@@ -16,7 +16,7 @@ import sys
 
 # Slowest source last, so a mistake in a fast source shows up early.
 POSTGIS_VERSIONS = ["3.3", "3.4", "3.5", "3.6"]
-POSTGRES_VERSIONS = ["14", "15", "16", "17", "18"]
+POSTGRES_VERSIONS = ["14", "15", "16", "17", "18", "19"]
 
 SOURCE_ORDER = ["tiger", "tsdbe", "postgis", "postgres"]
 VERSIONS_BY_SOURCE = {

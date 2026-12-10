@@ -35,6 +35,16 @@ async function invoke(pool: Pool, args: Record<string, unknown>) {
 // ---------------------------------------------------------------------------
 
 describe('search_docs — validation', () => {
+  test('accepts PostgreSQL 19 as a source', async () => {
+    const pool = poolMock(() => ({ rows: [] }));
+    const def = await Promise.resolve(
+      searchDocsFactory({ pgPool: pool, schema: 'doc' }, flags),
+    );
+    expect(def.config.inputSchema.source.safeParse('postgres_19').success).toBe(
+      true,
+    );
+  });
+
   test('rejects non-positive limit', async () => {
     const pool = poolMock(() => ({ rows: [] }));
     await expect(
@@ -258,20 +268,20 @@ describe('search_docs — keyword', () => {
     expect(lastSql).toContain('doc.timescale_chunks');
   });
 
-  test('passes version bind for versioned postgres source', async () => {
+  test('passes the PostgreSQL 19 version bind', async () => {
     let lastParams: unknown[] = [];
     const pool = poolMock((_sql, params) => {
       lastParams = params;
       return { rows: [] };
     });
     await invoke(pool, {
-      source: 'postgres_16',
+      source: 'postgres_19',
       semanticWeight: 0,
       query: 'wal',
       limit: 3,
     });
     expect(lastParams[0]).toBe('wal');
-    expect(lastParams[1]).toBe('16');
+    expect(lastParams[1]).toBe('19');
     expect(lastParams[2]).toBe(3);
   });
 });
