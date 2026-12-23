@@ -723,13 +723,15 @@ Respond only with the IDs of the chunks where you believe a split should occur. 
 
             # Call OpenAI API
             response = client.chat.completions.create(
-                model="gpt-4o",  # Use cost-effective model
+                model="gpt-6-luna",
+                # "none" keeps temperature usable and the whole cap for the answer
+                reasoning_effort="none",
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
                 temperature=0.1,  # Low temperature for consistent results
-                max_tokens=300,
+                max_completion_tokens=300,
             )
 
             # Parse response to get split positions
