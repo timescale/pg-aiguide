@@ -21,11 +21,11 @@ Fork your database using your provider's fork feature (Neon, or dump/restore).
 
 ```sql
 -- Fast: non-volatile default, no rewrite (PG 11+)
-ALTER TABLE orders ADD COLUMN order_status TEXT NOT NULL DEFAULT 'pending';
+ALTER TABLE public.orders ADD COLUMN order_status TEXT NOT NULL DEFAULT 'pending';
 
--- Non-blocking index
+-- Run outside a transaction block
 CREATE INDEX CONCURRENTLY idx_orders_active
-    ON orders (order_status, created_at DESC)
+    ON public.orders (order_status, created_at DESC)
     WHERE order_status NOT IN ('completed', 'cancelled');
 ```
 
@@ -35,14 +35,14 @@ CREATE INDEX CONCURRENTLY idx_orders_active
 -- Column exists with correct type
 SELECT column_name, data_type, is_nullable, column_default
 FROM information_schema.columns
-WHERE table_name = 'orders' AND column_name = 'order_status';
+WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'order_status';
 
 -- All existing rows have the default
-SELECT order_status, COUNT(*) FROM orders GROUP BY order_status;
+SELECT order_status, COUNT(*) FROM public.orders GROUP BY order_status;
 
--- Index is valid and used
+-- Run the index check from step 5, then inspect the query plan separately
 EXPLAIN ANALYZE
-SELECT * FROM orders WHERE order_status = 'pending' ORDER BY created_at DESC LIMIT 10;
+SELECT * FROM public.orders WHERE order_status = 'pending' ORDER BY created_at DESC LIMIT 10;
 ```
 
 ## Step 5: Apply to Production
@@ -52,20 +52,22 @@ SELECT * FROM orders WHERE order_status = 'pending' ORDER BY created_at DESC LIM
 SET lock_timeout = '5s';
 SET statement_timeout = '30s';
 
-ALTER TABLE orders ADD COLUMN order_status TEXT NOT NULL DEFAULT 'pending';
+ALTER TABLE public.orders ADD COLUMN order_status TEXT NOT NULL DEFAULT 'pending';
 
 RESET lock_timeout;
 RESET statement_timeout;
 
--- Index creation is non-blocking, safe to run anytime
+-- Run outside a transaction block
 CREATE INDEX CONCURRENTLY idx_orders_active
-    ON orders (order_status, created_at DESC)
+    ON public.orders (order_status, created_at DESC)
     WHERE order_status NOT IN ('completed', 'cancelled');
 
--- Verify index is valid (not left in INVALID state)
-SELECT indexrelid::regclass, indisvalid
+-- Require exactly one row and verify the indexed columns and predicate.
+SELECT indexrelid::regclass AS index_name, pg_get_indexdef(indexrelid) AS definition
 FROM pg_index
-WHERE indrelid = 'orders'::regclass AND NOT indisvalid;
+WHERE indexrelid = to_regclass('public.idx_orders_active')
+  AND indrelid = to_regclass('public.orders')
+  AND indisready AND indisvalid;
 ```
 
 ## Step 6: Clean Up

@@ -180,25 +180,20 @@ ALTER TABLE orders VALIDATE CONSTRAINT fk_user;
 -- UNSAFE on large tables: blocks all writes for the entire build
 -- DON'T: CREATE INDEX idx_orders_user ON orders (user_id);
 
--- SAFE: concurrent index creation (allows reads and writes)
-CREATE INDEX CONCURRENTLY idx_orders_user ON orders (user_id);
+-- Run outside a transaction block to allow reads and writes during the build.
+CREATE INDEX CONCURRENTLY idx_orders_user ON public.orders (user_id);
 
--- IMPORTANT: if concurrent index creation fails (crashes, deadlock),
--- it leaves an INVALID index behind. Check and clean up:
-SELECT indexrelname, idx_scan
-FROM pg_stat_user_indexes
-WHERE schemaname = 'public'
-  AND indexrelname = 'idx_orders_user';
-
--- Check for invalid indexes
-SELECT indexrelid::regclass AS index_name, indisvalid
+-- Inspect this specific index and table after the command finishes or fails.
+SELECT indexrelid::regclass AS index_name, indisready, indisvalid,
+       pg_get_indexdef(indexrelid) AS definition
 FROM pg_index
-WHERE NOT indisvalid;
-
--- Drop and retry if invalid
-DROP INDEX CONCURRENTLY idx_orders_user;
-CREATE INDEX CONCURRENTLY idx_orders_user ON orders (user_id);
+WHERE indexrelid = to_regclass('public.idx_orders_user')
+  AND indrelid = to_regclass('public.orders');
 ```
+
+Expect one row with the intended definition and both flags true. `indisready` means writes maintain the index. `indisvalid` means queries can use it. If no row matches or the definition differs, stop and investigate.
+
+An index can be invalid while a build is running. Use `DROP INDEX CONCURRENTLY public.idx_orders_user` only if `indisvalid` is false, the build has stopped, and you confirmed this standalone index belongs to the failed migration. Run the drop outside a transaction block and correct the cause before retrying.
 
 ### Add a Unique Constraint
 
@@ -214,32 +209,30 @@ ALTER TABLE orders ADD CONSTRAINT orders_tracking_uniq UNIQUE USING INDEX idx_or
 
 ### Redefine a Primary Key
 
-Redefining a PK (e.g., switching from `id` to a composite key, or from `int` to `bigint`) requires both a UNIQUE constraint and NOT NULL — both of which can cause long-lasting locks if done naively. The zero-downtime approach builds each ingredient separately:
+Prepare the uniqueness and non-null checks before replacing the primary key. The swap still requires an `ACCESS EXCLUSIVE` lock.
 
 ```sql
 -- Step 1: add CHECK NOT NULL constraint without validation (brief lock)
-ALTER TABLE orders ADD CONSTRAINT orders_new_id_nn
+ALTER TABLE public.orders ADD CONSTRAINT orders_new_id_nn
     CHECK (new_id IS NOT NULL) NOT VALID;
 
 -- Step 2: validate existing rows (allows concurrent reads and writes)
-ALTER TABLE orders VALIDATE CONSTRAINT orders_new_id_nn;
+ALTER TABLE public.orders VALIDATE CONSTRAINT orders_new_id_nn;
 
--- Step 3: build unique index concurrently (non-blocking)
+-- Step 3: build the unique index outside a transaction block
 CREATE UNIQUE INDEX CONCURRENTLY idx_orders_new_pkey
-    ON orders (new_id);
+    ON public.orders (new_id);
 
--- Step 4: drop the old PK
-ALTER TABLE orders DROP CONSTRAINT orders_pkey;
+-- Step 4: verify public.idx_orders_new_pkey as above, then swap in one statement
+ALTER TABLE public.orders
+    DROP CONSTRAINT orders_pkey,
+    ADD CONSTRAINT orders_pkey PRIMARY KEY USING INDEX idx_orders_new_pkey;
 
--- Step 5: add new PK using the existing index (instant — also implicitly adds NOT NULL)
-ALTER TABLE orders ADD CONSTRAINT orders_pkey
-    PRIMARY KEY USING INDEX idx_orders_new_pkey;
-
--- Step 6: drop the now-redundant CHECK constraint
-ALTER TABLE orders DROP CONSTRAINT orders_new_id_nn;
+-- Step 5: drop the now-redundant CHECK constraint
+ALTER TABLE public.orders DROP CONSTRAINT orders_new_id_nn;
 ```
 
-**Why this works:** Step 5 is fast because Postgres reuses the already-built unique index and recognizes the existing CHECK constraint, skipping both the index build and the full-table NOT NULL scan (PG12+).
+In step 4, PostgreSQL reuses the unique index. If attaching it fails, the old primary key remains in place. PostgreSQL 12+ can use the validated `CHECK` to skip the full-table `NOT NULL` scan, so keep it until the swap succeeds.
 
 ### Drop a Constraint
 
@@ -480,7 +473,7 @@ For a full end-to-end walkthrough (plan, fork, run, validate, apply, clean up), 
 3. **Adding NOT NULL without the two-step pattern** — on large tables in PG < 12, `SET NOT NULL` scans every row while holding `AccessExclusiveLock`. Use the CHECK constraint pattern.
 4. **No lock timeout** — a fast ALTER TABLE can block behind a long-running query, and every subsequent query stacks up behind it. Always `SET lock_timeout` for production DDL.
 5. **Backfilling in one big transaction** — a single `UPDATE orders SET x = y` on 10M rows generates enormous WAL, bloats the table, and holds locks for the entire duration. Always batch.
-6. **Leaving invalid indexes behind** — if `CREATE INDEX CONCURRENTLY` fails, it leaves an invisible invalid index that consumes space and slows writes. Check `pg_index.indisvalid` after every concurrent index operation.
+6. **Leaving invalid indexes behind** — a failed concurrent build can leave an index that consumes space and slows writes. [Check its definition and state](#add-an-index) before taking action.
 7. **Dropping columns before updating application code** — in a running system, the old code still references the column. Deploy the code change first, then drop the column in a subsequent migration.
 8. **Not checking replication lag** — large backfills generate heavy WAL. If you have read replicas, monitor `pg_stat_replication` during and after the migration.
 9. **Assuming ALTER COLUMN TYPE is safe** — most type changes rewrite the entire table. Use the add-new-column + backfill + swap pattern for large tables.
