@@ -45,18 +45,34 @@ LIMIT 20;
 
 ### Check for Cast Failures Before Changing Type
 
+Test the exact conversion used by the backfill, including precision and scale. Here `orders.amount` is `TEXT` and the backfill uses `amount::NUMERIC(12,2)`. A successful conversion can still round the value.
+
+On PostgreSQL 16+, [`pg_input_is_valid`](https://www.postgresql.org/docs/16/functions-info.html#FUNCTIONS-INFO-VALIDITY) checks this numeric input without aborting on invalid rows. Use it only for types that support soft input errors.
+
 ```sql
--- Will the type change fail on any existing values?
 SELECT id, amount
 FROM orders
 WHERE amount IS NOT NULL
-  AND NOT (amount::TEXT ~ '^\d+(\.\d{1,2})?$');
+  AND NOT pg_input_is_valid(amount, 'NUMERIC(12,2)');
+```
 
--- Or try the cast and catch failures
+On PostgreSQL 15 and earlier, run the cast in a session-local function and query it in the same session. If the migration transforms the input before casting, use that same expression in the function.
+
+```sql
+CREATE OR REPLACE FUNCTION pg_temp.amount_fits(raw_value TEXT)
+RETURNS BOOLEAN LANGUAGE plpgsql STRICT AS $$
+BEGIN
+    PERFORM raw_value::NUMERIC(12,2);
+    RETURN TRUE;
+EXCEPTION
+    WHEN invalid_text_representation OR numeric_value_out_of_range THEN
+        RETURN FALSE;
+END;
+$$;
+
 SELECT id, amount
 FROM orders
-WHERE pg_typeof(amount) != 'numeric'
-  AND amount IS NOT NULL;
+WHERE NOT pg_temp.amount_fits(amount);
 ```
 
 ### Estimate Migration Duration
@@ -122,10 +138,10 @@ SELECT
     COUNT(amount_new) AS new_column_non_null
 FROM orders;
 
--- Spot-check: old and new values match
+-- After resolving cast failures, compare while both columns still exist
 SELECT id, amount AS old_value, amount_new AS new_value
 FROM orders
-WHERE amount::NUMERIC(12,2) != amount_new
+WHERE amount::NUMERIC(12,2) IS DISTINCT FROM amount_new
 LIMIT 10;
 ```
 

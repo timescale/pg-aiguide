@@ -118,14 +118,16 @@ Most type changes rewrite the entire table. Safe alternatives:
 -- SAFE: use a new column + backfill
 ALTER TABLE orders ADD COLUMN amount_new NUMERIC(12,2);
 
--- Backfill in batches (see Backfill section below)
-UPDATE orders SET amount_new = amount WHERE id BETWEEN 1 AND 10000;
+-- Backfill from TEXT in batches after checking for cast failures
+UPDATE orders SET amount_new = amount::NUMERIC(12,2) WHERE id BETWEEN 1 AND 10000;
 -- ... continue in batches ...
 
--- Swap columns
+-- Swap columns only after comparing the old and new values
 ALTER TABLE orders DROP COLUMN amount;
 ALTER TABLE orders RENAME COLUMN amount_new TO amount;
 ```
+
+Run the [cast check](references/validation-queries.md#check-for-cast-failures-before-changing-type) before the backfill and the [comparison](references/validation-queries.md#data-integrity) before dropping the old column.
 
 **Exception:** Some casts don't require a rewrite and are fast:
 
