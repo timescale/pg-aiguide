@@ -68,9 +68,9 @@ SELECT
     ts.schemaname, ts.tablename, ts.live_rows,
     tsize.total_size, tsize.total_size_bytes,
     ts.total_inserts, ts.total_updates, ts.total_deletes,
-    ROUND(CASE WHEN ts.live_rows > 0
+    ROUND((CASE WHEN ts.live_rows > 0
           THEN (ts.total_inserts::float / ts.live_rows) * 100
-          ELSE 0 END, 2) as insert_ratio_pct
+          ELSE 0 END)::numeric, 2) as insert_ratio_pct
 FROM table_stats ts
 JOIN table_sizes tsize ON ts.schemaname = tsize.schemaname AND ts.tablename = tsize.tablename
 ORDER BY tsize.total_size_bytes DESC;
