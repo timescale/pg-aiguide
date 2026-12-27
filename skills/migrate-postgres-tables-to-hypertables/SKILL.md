@@ -150,7 +150,7 @@ For detailed segment_by and order_by selection, see "setup-timescaledb-hypertabl
 ```sql
 -- Analyze cardinality for segment_by selection
 SELECT column_name, COUNT(DISTINCT column_name) as unique_values,
-       ROUND(COUNT(*)::float / COUNT(DISTINCT column_name), 2) as avg_rows_per_value
+       ROUND((COUNT(*)::float / COUNT(DISTINCT column_name))::numeric, 2) as avg_rows_per_value
 FROM your_table_name GROUP BY column_name;
 ```
 
