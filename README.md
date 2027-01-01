@@ -112,6 +112,19 @@ claude plugin install pg@aiguide
 [![Add MCP Server pg-aiguide to LM Studio](https://files.lmstudio.ai/deeplink/mcp-install-light.svg)](https://lmstudio.ai/install-mcp?name=pg-aiguide&config=eyJuYW1lIjoicGctYWlndWlkZSIsInR5cGUiOiJodHRwIiwidXJsIjoiaHR0cHM6Ly9tY3AudGlnZXJkYXRhLmNvbS9kb2NzIn0=)
 
 <details>
+<summary> Automatio </summary>
+
+In [Automatio](https://automatio.ai), open **Integrations > MCP**, click **Add by URL**, and fill in:
+
+- Name: `pg-aiguide`
+- URL: `https://mcp.tigerdata.com/docs`
+- Sign-in: `No sign-in`
+
+Then click **Save and continue**.
+
+</details>
+
+<details>
 <summary>Claude Code</summary>
 
 This repo serves as a claude code marketplace plugin. To install, run:
