@@ -112,6 +112,22 @@ claude plugin install pg@aiguide
 [![Add MCP Server pg-aiguide to LM Studio](https://files.lmstudio.ai/deeplink/mcp-install-light.svg)](https://lmstudio.ai/install-mcp?name=pg-aiguide&config=eyJuYW1lIjoicGctYWlndWlkZSIsInR5cGUiOiJodHRwIiwidXJsIjoiaHR0cHM6Ly9tY3AudGlnZXJkYXRhLmNvbS9kb2NzIn0=)
 
 <details>
+<summary>Agent Foundation (a13n)</summary>
+
+[Agent Foundation (a13n)](https://a13n.dev/integrations/#pg-aiguide) includes pg-aiguide as a built-in remote MCP preset (no auth required):
+
+```yaml
+schema_version: "2"
+kind: mcp_server
+id: mcp-pg-aiguide
+name: pg-aiguide
+transport:
+  url: https://mcp.tigerdata.com/docs
+```
+
+</details>
+
+<details>
 <summary>Claude Code</summary>
 
 This repo serves as a claude code marketplace plugin. To install, run:
